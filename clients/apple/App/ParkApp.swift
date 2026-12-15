@@ -276,7 +276,7 @@ struct ParkApp: App {
     @EnvironmentObject private var downloads: DownloadQueue
     @State private var windowID = UUID()
     @State private var group = 0
-    @State private var destination: LibraryDestination?
+    @State private var destinations: [Int: LibraryDestination] = [:]
     @Environment(\.scenePhase) private var phase
     #if os(macOS)
     @EnvironmentObject private var desktop: DesktopActivation
@@ -317,7 +317,7 @@ struct ParkApp: App {
                 } else {
                     let hide = (inactive && (settings.secureScreen == true || settings.appLock == true))
                         || (captured && (settings.secureScreen == true || settings.appLock == true))
-                    LibraryWindow(access: access, group: $group, destination: $destination)
+                    LibraryWindow(access: access, group: $group, destinations: $destinations)
                         .environment(\.blurCovers, settings.blurCovers == true)
                         .environment(\.autoTranslateContent, settings.autoTranslateContent == true)
                         .environment(\.dataSavingMode, settings.savingMode)
@@ -460,10 +460,31 @@ private enum LibraryDestination {
     case work(LibraryWork), chapter(ChapterKey)
 }
 
+#if os(iOS)
+private enum DiscoverySearch: Hashable {
+    case all, domain(String)
+    var category: String? {
+        if case .domain(let value) = self { return value }
+        return nil
+    }
+}
+
+private extension LibraryDestination {
+    var searchRoute: DiscoverySearch? {
+        switch self {
+        case .search: return .all
+        case .domainSearch(let category): return .domain(category)
+        default: return nil
+        }
+    }
+}
+#endif
+
 @MainActor private struct LibraryWindow: View {
     @ObservedObject var access: LibraryAccess
     @EnvironmentObject private var downloads: DownloadQueue
     @StateObject private var model = LibraryModel()
+    @State private var discoveryRequest = SearchDetailRequest()
     @StateObject private var shelf = ShelfOptions()
     @StateObject private var downloadSelection = DownloadSelection()
     @State private var homeRefresh = 0
@@ -471,8 +492,12 @@ private enum LibraryDestination {
     @StateObject private var siteDisplayOrder = SiteDisplayOrder()
     @Binding var group: Int
     @State private var retry = 0
-    @Binding var destination: LibraryDestination?
-    @State private var novelAnchor: NovelReaderAnchor?
+    @Binding var destinations: [Int: LibraryDestination]
+    @State private var novelAnchors: [Int: NovelReaderAnchor] = [:]
+    private var destination: LibraryDestination? {
+        get { destinations[group] }
+        nonmutating set { destinations[group] = newValue }
+    }
     @State private var expandedDownloads = Set<LibraryWorkID>()
     @State private var downloadMode = "list"
     @State private var savingDownloadMode = false
@@ -493,38 +518,40 @@ private enum LibraryDestination {
 
     private func openNotification() {
         guard phase == .active, !obscured, let sceneIdentifier, notices.take(scene: sceneIdentifier) else { return }
-        group = 1
+        choose(1)
         destination = .subscriptions
+    }
+
+    private func discardHiddenSearch() {
+        // An account or visibility change can invalidate a retained result set and its cursors.
+        if group != 0, destinations[0]?.searchRoute != nil { leave(0) }
     }
     #endif
 
     var body: some View {
-        GeometryReader { geometry in
-            let fitsColumns = geometry.size.width >= (textSize.isAccessibilityCategory ? 1024 : 740)
+        Group {
             #if os(iOS)
-            let wide = UIDevice.current.userInterfaceIdiom == .pad && fitsColumns
-            #else
-            let wide = fitsColumns
-            #endif
-            if wide {
-                HStack(spacing: 0) {
-                    if geometry.size.width >= (textSize.isAccessibilityCategory ? 1280 : 1000) {
-                        List {
-                            ForEach(labels.indices, id: \.self) { index in
-                                Button { choose(index) } label: { rootLabel(index) }
-                                    .accessibilityAddTraits(group == index ? [.isSelected] : [])
-                            }
-                        }.listStyle(.sidebar).frame(width: 180)
-                        Divider()
+            if #available(iOS 17.0, *) {
+                TabView(selection: selection) {
+                    ForEach(labels.indices, id: \.self) { index in
+                        tab(index)
+                            .environment(\.privacyObscured, obscured || group != index)
+                            .tabItem { rootLabel(index) }.tag(index)
                     }
-                    VStack(alignment: .leading) {
-                        if geometry.size.width < (textSize.isAccessibilityCategory ? 1280 : 1000) { sectionPicker }
-                        section(group)
-                    }.frame(minWidth: 420, maxWidth: min(520, geometry.size.width * 0.44))
-                    Divider()
-                    detail(showBack: true).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            } else { compact }
+            } else { legacyNavigation }
+            #else
+            legacyNavigation
+            #endif
+        }
+        .onChange(of: access.privacy?.incognito) { _ in
+            // A hidden tab can miss both edges of an incognito round trip.
+            discoveryRequest.cancel()
+            destinations.removeAll()
+            novelAnchors.removeAll()
+            presentedHistory = nil
+            historyReader = nil
+            historyNovelAnchor = nil
         }
         .environmentObject(siteDisplayOrder)
         .sheet(item: $presentedHistory) { scope in
@@ -552,9 +579,11 @@ private enum LibraryDestination {
         .onChange(of: downloads.revision) { _ in retry += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { _ in retry += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in retry += 1 }
-        .onDisappear { model.close() }
+        .onDisappear { discoveryRequest.cancel(); model.close() }
         #if os(iOS)
         .onAppear { openNotification() }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { _ in discardHiddenSearch() }
+        .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { _ in discardHiddenSearch() }
         .onChange(of: notices.pending) { _ in openNotification() }
         .onChange(of: sceneIdentifier) { _ in openNotification() }
         .onChange(of: obscured) { _ in openNotification() }
@@ -584,17 +613,96 @@ private enum LibraryDestination {
         #endif
     }
 
-    init(access: LibraryAccess, group: Binding<Int>, destination: Binding<LibraryDestination?>) {
-        self.access = access
-        self._group = group
-        self._destination = destination
+    private var legacyNavigation: some View {
+        GeometryReader { geometry in
+            let fitsColumns = geometry.size.width >= (textSize.isAccessibilityCategory ? 1024 : 740)
+            #if os(iOS)
+            let wide = UIDevice.current.userInterfaceIdiom == .pad && fitsColumns
+            #else
+            let wide = fitsColumns
+            #endif
+            if wide {
+                HStack(spacing: 0) {
+                    if geometry.size.width >= (textSize.isAccessibilityCategory ? 1280 : 1000) {
+                        List {
+                            ForEach(labels.indices, id: \.self) { index in
+                                Button { choose(index) } label: { rootLabel(index) }
+                                    .accessibilityAddTraits(group == index ? [.isSelected] : [])
+                            }
+                        }.listStyle(.sidebar).frame(width: 180)
+                        Divider()
+                    }
+                    VStack(alignment: .leading) {
+                        if geometry.size.width < (textSize.isAccessibilityCategory ? 1280 : 1000) { sectionPicker }
+                        section(group)
+                    }.frame(minWidth: 420, maxWidth: min(520, geometry.size.width * 0.44))
+                    Divider()
+                    detail(showBack: true).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else { compact }
+        }
     }
+
+    #if os(iOS)
+    @available(iOS 17.0, *)
+    @ViewBuilder private func tab(_ index: Int) -> some View {
+        // Each tab owns its navigation container. Never swap the entire tree on a resize.
+        if index == 0, let search = destinations[index]?.searchRoute, let session = model.session {
+            AggregateSearchPage(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
+                                tr: access.tr, back: { leave(index) }, category: search.category, searchRequest: discoveryRequest)
+                .id(search)
+        } else if index == 0 {
+            NavigationStack {
+                section(index)
+                    .navigationTitle(access.tr(labels[index]))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationDestination(isPresented: Binding(
+                        get: { destinations[index] != nil && destinations[index]?.searchRoute == nil },
+                        set: { if !$0 && destinations[index]?.searchRoute == nil { leave(index) } }
+                    )) {
+                        if case .chapter? = destinations[index] {
+                            detail(showBack: false, index: index).toolbar(.hidden, for: .tabBar)
+                        } else {
+                            detail(showBack: true, index: index)
+                                .toolbar(.hidden, for: .navigationBar, .tabBar)
+                        }
+                    }
+            }
+        } else {
+            NavigationSplitView(preferredCompactColumn: Binding(
+                get: { destinations[index] == nil ? .sidebar : .detail },
+                set: { if $0 == .sidebar { leave(index) } }
+            )) {
+                section(index)
+                    .navigationTitle(access.tr(labels[index]))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationSplitViewColumnWidth(min: 300, ideal: 380, max: 520)
+            } detail: {
+                if destinations[index] != nil {
+                    detail(showBack: true, index: index)
+                        .toolbar(.hidden, for: .navigationBar)
+                } else {
+                    ContentUnavailableView(access.tr(labels[index]), systemImage: symbols[index])
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        }
+    }
+    #endif
 
     private func choose(_ index: Int) {
-        if index != group { shelf.finishSelection(); downloadSelection.finish(); destination = nil; group = index }
+        guard index != group else { return }
+        shelf.finishSelection()
+        downloadSelection.finish()
+        #if os(iOS)
+        if #unavailable(iOS 17.0) { destination = nil }
+        #else
+        destination = nil
+        #endif
+        group = index
     }
 
-    private var selection: Binding<Int> { Binding(get: { group }, set: choose) }
+    private var selection: Binding<Int> { Binding(get: { group }, set: { choose($0) }) }
 
     private func rootLabel(_ index: Int) -> some View {
         Label(access.tr(labels[index]), systemImage: symbols[index])
@@ -612,7 +720,7 @@ private enum LibraryDestination {
             ZStack {
                 NavigationLink(isActive: Binding(
                     get: { destination != nil },
-                    set: { presented in if !presented { leaveChapter() } }
+                    set: { presented in if !presented { leave(group) } }
                 )) {
                     if case .chapter? = destination {
                         detail(showBack: false)
@@ -709,6 +817,7 @@ private enum LibraryDestination {
                 if index == 0 {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilityCategory ? 156 : 86))], spacing: 16) {
                         discoveryAction("搜索", "magnifyingglass") { destination = .search }
+                            .accessibilityIdentifier("discover-search")
                         discoveryAction("图片反搜", "photo") { destination = .reverseImage }
                             .accessibilityIdentifier("reverse-image")
                         discoveryAction("浏览历史", "clock") { presentedHistory = .all }
@@ -860,10 +969,11 @@ private enum LibraryDestination {
             }
         }
     }
-    @ViewBuilder private func detail(showBack: Bool, history: Bool = false) -> some View {
-        let route = history ? $historyReader : $destination
-        let back: () -> Void = history ? { historyReader = nil; historyNovelAnchor = nil; retry += 1 } : leaveChapter
-        let anchor = history ? $historyNovelAnchor : $novelAnchor
+    @ViewBuilder private func detail(showBack: Bool, history: Bool = false, index: Int? = nil) -> some View {
+        let owner = index ?? group
+        let route = history ? $historyReader : $destinations[owner]
+        let back: () -> Void = history ? { historyReader = nil; historyNovelAnchor = nil; retry += 1 } : { leave(owner) }
+        let anchor = history ? $historyNovelAnchor : $novelAnchors[owner]
         if case .categories? = route.wrappedValue, let session = model.session {
             ShelfCategoryManager(session: session, tr: access.tr, back: back)
         } else if case .updates(let scope)? = route.wrappedValue, let session = model.session {
@@ -914,7 +1024,10 @@ private enum LibraryDestination {
                 BundleReaderPage(session: session, work: work, chapter: key.chapterId, incognito: access.privacy?.incognito == true,
                     tr: access.tr, back: back).id(key)
             } else if !offline && online==nil {
-                Text(access.tr("站点加载失败，请重试"))
+                VStack {
+                    if showBack { Button(access.tr("返回"), action: back) }
+                    Text(access.tr("站点加载失败，请重试"))
+                }
             } else if work.media == "novel" {
                 NovelReader(session: session, key: key, work: work, incognito: access.privacy?.incognito == true,
                              locale: access.locale, showBack: showBack, tr: access.tr, back: back, library:online,
@@ -930,14 +1043,23 @@ private enum LibraryDestination {
             } else {
                 PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:back,library:online,changeChapter: { route.wrappedValue = .chapter($0) }).id(key)
             }
-        } else { Text(access.tr("选择作品")).foregroundColor(.secondary) }
+        } else {
+            VStack {
+                if route.wrappedValue != nil && showBack { Button(access.tr("返回"), action: back) }
+                Text(access.tr("选择作品")).foregroundColor(.secondary)
+            }
+        }
     }
 
     private var historyReaderPresented:Binding<Bool> {
         Binding(get:{historyReader != nil},set:{shown in if !shown{historyReader=nil;historyNovelAnchor=nil}})
     }
-    private func leaveChapter() {
-        if destination != nil { destination = nil; retry += 1 }
+    private func leave(_ index: Int) {
+        guard destinations[index] != nil else { return }
+        if index == 0 { discoveryRequest.cancel() }
+        destinations[index] = nil
+        novelAnchors[index] = nil
+        retry += 1
     }
 
     private func showDetails(_ work:LibraryWork){

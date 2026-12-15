@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | [公共设计准则](DESIGN.md) | 内容与任务、操作语义、状态连续性、反馈和设计方法 | 各平台共同遵循 |
 | [安卓设计准则](design/ANDROID.md) | Android 手机与平板的视觉令牌、组件、页面与设备交互 | 当前已整理的具体设计基线；验收以实际覆盖范围为准 |
+| [iOS 设计准则](design/IOS.md) | iPhone Duo 的跨屏连续性、系统导航、Liquid Glass 和无障碍 | 设计建议，验证方法见 [Xcode 验收手册](apple/DUO_VALIDATION.md) |
 | [Web 设计准则](design/WEB.md) | Web 平台的具体设计 | 已整合 Web 设计基线；验收范围见 Web 开发说明 |
 | [Windows 设计准则](design/WINDOWS.md) | Windows 桌面客户端（WinUI 3）的材质令牌、键鼠窗口交互与系统行为 | 已建立桌面设计准则；验收以 Windows 真实运行证据为准 |
 | [开发说明](DEVELOPMENT.md) | 构建、实现机制、资源生命周期、持久化与验证方法 | 工程事实与约束 |

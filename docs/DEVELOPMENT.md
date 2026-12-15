@@ -25,7 +25,7 @@ gradle -p clients/android :app:assembleRelease
 
 ### iPhone、iPad 与 macOS
 
-Apple 工程位于 `clients/apple`。在装有 Xcode 的 macOS 主机运行：
+Apple 工程位于 `clients/apple`。iPhone Duo 的 SDK 版本、模拟器、UI 测试和真机检查见 [Xcode 验收手册](apple/DUO_VALIDATION.md)。在装有 Xcode 的 macOS 主机运行：
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin

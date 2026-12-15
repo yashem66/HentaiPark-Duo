@@ -1315,6 +1315,27 @@ private enum DetailDestination: Hashable, Identifiable {
   var id: Self { self }
 }
 
+// A split column can briefly disappear while SwiftUI reparents it. The enclosing
+// selection owns this task and explicitly cancels it on back or replacement.
+@MainActor final class SearchDetailRequest {
+  private var task: Task<Void, Never>?
+
+  func load(_ action: @escaping @MainActor () async -> Void) {
+    guard task == nil else { return }
+    task = Task { [weak self] in
+      defer { if !Task.isCancelled { self?.task = nil } }
+      await action()
+    }
+  }
+
+  func cancel() {
+    task?.cancel()
+    task = nil
+  }
+
+  deinit { task?.cancel() }
+}
+
 @MainActor struct SiteDetails: View {
   @EnvironmentObject private var recorder: BroadcastRecorder
   @Environment(\.blurCovers) private var blurCovers
@@ -1329,6 +1350,7 @@ private enum DetailDestination: Hashable, Identifiable {
   var startChapter: String? = nil
   var openedDetail: SiteWork? = nil
   var openedEvent: String? = nil
+  var searchRequest: SearchDetailRequest? = nil
   let close: () -> Void
   @State private var detail: SiteWork?
   @State private var work: LibraryWork?
@@ -1452,13 +1474,32 @@ private enum DetailDestination: Hashable, Identifiable {
       }
   }
 
-  private var details: some View {
+  @ViewBuilder private var details: some View {
+    #if os(iOS)
+    if #available(iOS 17.0, *), searchRequest != nil {
+      detailBody
+        .navigationTitle(tr("作品详情"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .topBarTrailing) {
+            TranslationControls(page: translationPage, tr: tr)
+          }
+        }
+    } else { detailBody }
+    #else
+    detailBody
+    #endif
+  }
+
+  private var detailBody: some View {
     VStack(alignment: .leading) {
-      HStack {
-        Button(tr("返回"), action: close)
-        Spacer()
-        TranslationControls(page: translationPage, tr: tr)
-      }.padding(.horizontal)
+      if searchRequest == nil {
+        HStack {
+          Button(tr("返回"), action: close)
+          Spacer()
+          TranslationControls(page: translationPage, tr: tr)
+        }.padding(.horizontal)
+      }
       if let detail {
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
@@ -1697,37 +1738,43 @@ private enum DetailDestination: Hashable, Identifiable {
       AnyView(SiteDetails(session: session, library: library, site: site, workId: selected.id, preview: selected,
         locale: locale, incognito: incognito, tr: tr, close: { relatedWork = nil }).id(selected.id))
     }.task(id: attempt) {
-      guard detail == nil else { return }
-      problem = nil
-      do {
-        let found: SiteWork
-        if let openedDetail { found = openedDetail }
-        else {
-          found = try await prompt.perform {
-            try await session.siteDetail(library, site: site.key, id: workId, preview: preview, confirmation: $0)
-          }
-        }
-        let opened = try await session.openSiteWork(
-          library, site: site, item: found, incognito: incognito)
-        if opened.media == "article" { article = try found.articleBlocks() }
-        try Task.checkCancellation()
-        if let openedEvent, startChapter == nil || opened.chapters.contains(where: { $0.id == startChapter }) {
-          try await session.readSubscriptionEvent(openedEvent)
-        }
-        work = opened
-        previewPager = PreviewPager(local: found.thumbnails ?? [], remote: site.thumbnails, total: found.thumbnailsTotal)
-        previewError = nil
-        detail = found
-        if let startChapter, work?.chapters.contains(where: { $0.id == startChapter }) == true {
-          chapter = ChapterKey(source: site.key, workId: workId, chapterId: startChapter)
-        }
-      } catch { if !Task.isCancelled { problem = siteMessage(error) } }
+      if let searchRequest { searchRequest.load(loadDetail) }
+      else { await loadDetail() }
     }.siteConfirmation(prompt, tr: tr)
     .sheet(isPresented: $showLogin) {
       SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr, signedIn: {
         showLogin = false; attempt += 1
       })
     }
+  }
+
+  private func loadDetail() async {
+    guard detail == nil else { return }
+    problem = nil
+    do {
+      let found: SiteWork
+      if let openedDetail { found = openedDetail }
+      else {
+        found = try await prompt.perform {
+          try await session.siteDetail(library, site: site.key, id: workId, preview: preview, confirmation: $0)
+        }
+      }
+      try Task.checkCancellation()
+      let opened = try await session.openSiteWork(
+        library, site: site, item: found, incognito: incognito)
+      if opened.media == "article" { article = try found.articleBlocks() }
+      try Task.checkCancellation()
+      if let openedEvent, startChapter == nil || opened.chapters.contains(where: { $0.id == startChapter }) {
+        try await session.readSubscriptionEvent(openedEvent)
+      }
+      work = opened
+      previewPager = PreviewPager(local: found.thumbnails ?? [], remote: site.thumbnails, total: found.thumbnailsTotal)
+      previewError = nil
+      detail = found
+      if let startChapter, work?.chapters.contains(where: { $0.id == startChapter }) == true {
+        chapter = ChapterKey(source: site.key, workId: workId, chapterId: startChapter)
+      }
+    } catch { if !Task.isCancelled { problem = siteMessage(error) } }
   }
 
   private func remote(_ text: String) -> some View {
