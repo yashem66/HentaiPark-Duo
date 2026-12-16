@@ -193,6 +193,14 @@ import UniformTypeIdentifiers
 }
 
 @MainActor final class DownloadSelection: ObservableObject {
+  static let stateLabels = ["等待下载", "下载中", "已暂停", "下载完成", "下载失败"]
+
+  static func statusLabel(_ work: LibraryWork) -> String? {
+    guard let state = work.downloadStatus, stateLabels.indices.contains(Int(state)),
+          !work.invalidDownload, work.pendingDeletion == nil else { return nil }
+    return stateLabels[Int(state)]
+  }
+
   @Published var status: Int32?
   @Published var kind: String?
   @Published private var siteKinds: [String: String] = [:]
@@ -276,7 +284,7 @@ import UniformTypeIdentifiers
   }
 }
 
-@MainActor struct DownloadControls: View {
+@MainActor struct DownloadControls<Content: View>: View {
   @ObservedObject var selection: DownloadSelection
   @EnvironmentObject private var queue: DownloadQueue
   let works: [LibraryWork]
@@ -284,8 +292,7 @@ import UniformTypeIdentifiers
   let untypedSources: Set<String>
   let session: ProgressSession
   let tr: (String) -> String
-  @State private var confirming = false
-  @State private var targets: [LibraryWork] = []
+  @State private var removal: [LibraryWork]?
   @State private var busy = false
   @State private var failed = false
   @State private var catalogFailed = false
@@ -295,67 +302,33 @@ import UniformTypeIdentifiers
   @State private var importMessage: String?
   let showExports: () -> Void
   let manageCategories: () -> Void
+  let recordings: () -> Void
+  @Binding var displayMode: String
+  let savingMode: Bool
+  @ViewBuilder let content: () -> Content
+
+  private var selectedWorks: [LibraryWork] {
+    works.filter { selection.selected.contains($0.libraryID) }
+  }
+
+  private var kinds: [(String, String)] {
+    [("comic", "漫画"), ("video", "视频"), ("voice", "音声"), ("novel", "小说"), ("tavern", "酒馆"),
+     ("game", "游戏"), ("article", "吃瓜"), ("mixed", "混合"), ("unknown", "未知")]
+  }
+
+  private var states: [String] { DownloadSelection.stateLabels }
+
+  private var activeFilters: String {
+    var labels: [String] = []
+    if let kind = kinds.first(where: { $0.0 == selection.kind }) { labels.append(tr(kind.1)) }
+    if let status = selection.status, states.indices.contains(Int(status)) { labels.append(tr(states[Int(status)])) }
+    return labels.joined(separator: " · ")
+  }
 
   var body: some View {
-    Section {
-      Picker(tr("媒体类型"), selection: $selection.kind) {
-        Text(tr("全部")).tag(nil as String?)
-        ForEach([("comic", "漫画"), ("video", "视频"), ("voice", "音声"), ("novel", "小说"), ("tavern", "酒馆"),
-                 ("game", "游戏"), ("article", "吃瓜"), ("mixed", "混合"), ("unknown", "未知")], id: \.0) { kind, label in
-          Text(tr(label)).tag(Optional(kind))
-        }
-      }.pickerStyle(.menu).onChange(of: selection.kind) { _ in selection.finish() }
-      Picker(tr("下载状态"), selection: $selection.status) {
-        Text(tr("全部")).tag(nil as Int32?)
-        ForEach(Array(["等待下载", "下载中", "已暂停", "下载完成", "下载失败"].enumerated()), id: \.offset) { pair in
-          Text(tr(pair.element)).tag(Optional(Int32(pair.offset)))
-        }
-      }.pickerStyle(.menu).onChange(of: selection.status) { _ in selection.finish() }
-      if selection.selecting {
-        queueButton(resume: false, selected: true)
-        queueButton(resume: true, selected: true)
-        Button(tr("删除下载")) {
-          targets = works.filter { selection.selected.contains($0.libraryID) }
-          confirming = !targets.isEmpty
-        }.disabled(selection.selected.isEmpty)
-        Button(tr("取消")) { selection.finish(); failed = false }
-      } else {
-        Button(tr("批量选择")) { selection.selecting = true }.disabled(works.isEmpty)
-        queueButton(resume: false, selected: false)
-        queueButton(resume: true, selected: false)
-        Button(tr("下载并发设置")) { showLimits = true }
-          .sheet(isPresented: $showLimits) {
-            DownloadLimitSettings(session: session, tr: tr, changed: queue.refresh, wifiChanged: queue.changeWiFiRule)
-          }
-        Button(tr("导出文件"), action: showExports)
-        Button(tr("导入本地漫画")) { showImport = true }
-          .fileImporter(isPresented: $showImport, allowedContentTypes: [.zip, UTType(filenameExtension: "cbz") ?? .archive]) { result in
-            switch result {
-            case .failure(let error):
-              if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
-                importMessage = "无法读取文件，请重试"
-              }
-            case .success(let url):
-              busy = true
-              importMessage = nil
-              Task {
-                defer { busy = false }
-                do {
-                  try await queue.importComic(url, chapterTitle: tr("全本"), fallback: session)
-                  importMessage = "已导入"
-                } catch { importMessage = "导入失败，请检查文件格式" }
-              }
-            }
-          }
-        if let importMessage { Text(tr(importMessage)) }
-        Button(tr("管理分类"), action: manageCategories)
-      }
-      if failed { Text(tr("操作失败，请重试")) }
-      if catalogFailed {
-        Text(tr("站点加载失败，请重试"))
-        Button(tr("重试")) { catalogRetry += 1 }
-      }
-    }
+    downloadList
+    .onChange(of: selection.kind) { _ in selection.finish() }
+    .onChange(of: selection.status) { _ in selection.finish() }
     .task(id: CatalogRequest(sources: selection.kind == nil ? [] : untypedSources, retry: catalogRetry)) {
       catalogFailed = false
       guard selection.kind != nil, !untypedSources.isEmpty else { return }
@@ -363,7 +336,30 @@ import UniformTypeIdentifiers
       catch { if !Task.isCancelled { catalogFailed = true } }
     }
     .disabled(busy)
-    .alert(tr("删除下载？"), isPresented: $confirming) {
+    .sheet(isPresented: $showLimits) {
+      DownloadLimitSettings(session: session, tr: tr, changed: queue.refresh, wifiChanged: queue.changeWiFiRule)
+    }
+    .fileImporter(isPresented: $showImport, allowedContentTypes: [.zip, UTType(filenameExtension: "cbz") ?? .archive]) { result in
+      switch result {
+      case .failure(let error):
+        if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
+          importMessage = "无法读取文件，请重试"
+        }
+      case .success(let url):
+        busy = true
+        importMessage = nil
+        Task {
+          defer { busy = false }
+          do {
+            try await queue.importComic(url, chapterTitle: tr("全本"), fallback: session)
+            importMessage = "已导入"
+          } catch { importMessage = "导入失败，请检查文件格式" }
+        }
+      }
+    }
+    .alert(tr("删除下载？"), isPresented: Binding(
+      get: { removal != nil }, set: { if !$0 { removal = nil } }
+    ), presenting: removal) { targets in
       Button(tr("删除"), role: .destructive) {
         busy = true; failed = false
         Task {
@@ -378,20 +374,172 @@ import UniformTypeIdentifiers
         }
       }
       Button(tr("取消"), role: .cancel) {}
-    } message: {
+    } message: { targets in
       Text(tr("从下载列表移除「{title}」并删除已下载内容？")
         .replacingOccurrences(of: "{title}", with: targets.map(\.title).joined(separator: "\n")))
     }
   }
 
+  @ViewBuilder private var downloadList: some View {
+    #if os(iOS)
+    if #available(iOS 17.0, *) {
+      List {
+        if selection.selecting {
+          Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(selectedWorks.count)))
+            .accessibilityIdentifier("download-selection-count")
+        } else if !activeFilters.isEmpty {
+          HStack {
+            Text(activeFilters).accessibilityIdentifier("download-filter-summary")
+            Spacer()
+            Button { selection.kind = nil; selection.status = nil } label: {
+              Label(tr("清除筛选"), systemImage: "xmark.circle").labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("download-clear-filter")
+          }
+        }
+        feedback
+        content()
+      }
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          if selection.selecting { cancelButton } else { selectButton }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          if selection.selecting {
+            Menu {
+              queueButton(resume: false, selected: true)
+              queueButton(resume: true, selected: true)
+            } label: { Label(tr("下载状态"), systemImage: "playpause") }
+            .disabled(selectedWorks.isEmpty)
+            .accessibilityIdentifier("download-queue")
+          } else {
+            Menu { filters } label: {
+              Label(tr("筛选"), systemImage: activeFilters.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+            }
+            .accessibilityValue(activeFilters)
+            .accessibilityIdentifier("download-filter")
+          }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          if selection.selecting { deleteButton }
+          else {
+            Menu {
+              modePicker.pickerStyle(.inline)
+              Section {
+                queueButton(resume: false, selected: false)
+                queueButton(resume: true, selected: false)
+                limitButton
+              }
+              Section {
+                Button(action: recordings) { Label(tr("录制分卷"), systemImage: "record.circle") }
+                managementButtons
+              }
+            } label: { Label(tr("更多"), systemImage: "ellipsis.circle") }
+            .accessibilityIdentifier("download-more")
+          }
+        }
+      }
+    } else { legacyList }
+    #else
+    legacyList
+    #endif
+  }
+
+  private var legacyList: some View {
+    List {
+      Button(tr("录制分卷"), action: recordings)
+      modePicker.pickerStyle(.segmented)
+      Section {
+        filters
+        if selection.selecting {
+          queueButton(resume: false, selected: true)
+          queueButton(resume: true, selected: true)
+          deleteButton
+          cancelButton
+        } else {
+          selectButton
+          queueButton(resume: false, selected: false)
+          queueButton(resume: true, selected: false)
+          limitButton
+          managementButtons
+        }
+        feedback
+      }
+      content()
+    }
+  }
+
+  private var modePicker: some View {
+    Picker(tr("下载"), selection: $displayMode) {
+      Text(tr("列表")).tag("list")
+      Text(tr("网格")).tag("grid")
+    }.disabled(savingMode)
+  }
+
+  @ViewBuilder private var filters: some View {
+    Picker(tr("媒体类型"), selection: $selection.kind) {
+      Text(tr("全部")).tag(nil as String?)
+      ForEach(kinds, id: \.0) { kind, label in Text(tr(label)).tag(Optional(kind)) }
+    }.pickerStyle(.menu)
+    Picker(tr("下载状态"), selection: $selection.status) {
+      Text(tr("全部")).tag(nil as Int32?)
+      ForEach(Array(states.enumerated()), id: \.offset) { pair in
+        Text(tr(pair.element)).tag(Optional(Int32(pair.offset)))
+      }
+    }.pickerStyle(.menu)
+  }
+
+  private var selectButton: some View {
+    Button { selection.selecting = true } label: { Label(tr("批量选择"), systemImage: "checkmark.circle") }
+      .disabled(works.isEmpty)
+      .accessibilityIdentifier("download-select")
+  }
+
+  private var cancelButton: some View {
+    Button { selection.finish(); failed = false } label: { Label(tr("取消选择"), systemImage: "xmark") }
+      .accessibilityIdentifier("download-cancel")
+  }
+
+  private var deleteButton: some View {
+    Button(role: .destructive) {
+      let targets = selectedWorks
+      if !targets.isEmpty { removal = targets }
+    } label: { Label(tr("删除下载"), systemImage: "trash") }
+    .disabled(selectedWorks.isEmpty)
+    .accessibilityIdentifier("download-delete")
+  }
+
+  private var limitButton: some View {
+    Button { showLimits = true } label: { Label(tr("下载并发设置"), systemImage: "slider.horizontal.3") }
+      .accessibilityIdentifier("download-limits")
+  }
+
+  @ViewBuilder private var managementButtons: some View {
+    Button(action: showExports) { Label(tr("导出文件"), systemImage: "square.and.arrow.up") }
+    Button { showImport = true } label: { Label(tr("导入本地漫画"), systemImage: "square.and.arrow.down") }
+    Button(action: manageCategories) { Label(tr("管理分类"), systemImage: "folder.badge.gearshape") }
+  }
+
+  @ViewBuilder private var feedback: some View {
+    if busy { ProgressView() }
+    if let importMessage { Text(tr(importMessage)) }
+    if failed { Text(tr("操作失败，请重试")) }
+    if catalogFailed {
+      Text(tr("站点加载失败，请重试"))
+      Button(tr("重试")) { catalogRetry += 1 }
+    }
+  }
+
   private func queueButton(resume: Bool, selected: Bool) -> some View {
-    let scope = selected ? works.filter { selection.selected.contains($0.libraryID) } : allWorks
+    let scope = selected ? selectedWorks : allWorks
     let eligible = scope.filter { work in
       guard work.downloaded, !work.invalidDownload, work.pendingDeletion == nil, let state = work.downloadStatus else { return false }
       return resume ? state == 2 || state == 4 : state == 0 || state == 1
     }
     let label = selected ? (resume ? "继续下载" : "暂停下载") : (resume ? "全部继续" : "全部暂停")
-    return Button(tr(label)) {
+    return Button {
       guard !busy else { return }
       busy = true
       failed = false
@@ -402,7 +550,8 @@ import UniformTypeIdentifiers
           if selected { selection.finish() }
         } catch { failed = true }
       }
-    }.disabled(busy || eligible.isEmpty)
+    } label: { Label(tr(label), systemImage: resume ? "play" : "pause") }
+    .disabled(busy || eligible.isEmpty)
   }
 
   private struct CatalogRequest: Equatable {
@@ -421,14 +570,18 @@ import UniformTypeIdentifiers
   @State private var working = false
   @State private var failed = false
   @State private var choosingLine = false
+  @State private var editingCategory = false
   @State private var videoInfo: DownloadRowInfo?
   @State private var shareEpisode: OfflineChapter?
 
   var body: some View {
     if let pending = work.pendingDeletion {
-      Button(tr("重试")) { remove(pending) }.disabled(working)
+      Button(tr("重试")) { remove(pending) }
+        .buttonStyle(.borderless).accessibilityHint(Text(work.title)).disabled(working)
     } else {
-      Menu(tr("更多")) {
+      Menu {
+        Button { editingCategory = true } label: { Label(tr("分类"), systemImage: "folder") }
+          .accessibilityIdentifier("category:" + work.source + ":" + work.workId)
         if work.media == "video", videoInfo.map({ info in info.chapters.contains { !info.completed.contains($0.id) } }) ?? true {
           Button(tr("选择下载线路")) { choosingLine = true }
         }
@@ -438,9 +591,17 @@ import UniformTypeIdentifiers
         if !work.chapters.isEmpty && work.media != "bundle" {
           Button(tr("管理章节")) { editing = true }
         }
-        Button(tr("删除下载"), role: .destructive) { confirming = true }
+        Button(role: .destructive) { confirming = true } label: {
+          Label(tr("删除下载"), systemImage: "trash")
+        }
+      } label: {
+        Label(tr("更多"), systemImage: "ellipsis.circle")
+          .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
       }
+      .buttonStyle(.borderless)
       .accessibilityLabel(Text(tr("更多") + " · " + work.title))
+      .accessibilityIdentifier("download-actions:" + work.source + ":" + work.workId)
+      .sheet(isPresented: $editingCategory) { DownloadCategorySheet(work: work, session: session, tr: tr) }
       .disabled(working)
       .task(id: queue.revision) {
         if work.media == "video" { videoInfo = try? await session.videoDownloadInfo(work) }
@@ -634,20 +795,6 @@ import UniformTypeIdentifiers
   }
 }
 
-@MainActor struct DownloadCategoryButton: View {
-  let work: LibraryWork
-  let session: ProgressSession
-  let tr: (String) -> String
-  @State private var editing = false
-
-  var body: some View {
-    Button(tr("分类")) { editing = true }.buttonStyle(.borderless)
-      .accessibilityHint(Text(work.title))
-      .accessibilityIdentifier("category:" + work.source + ":" + work.workId)
-      .sheet(isPresented: $editing) { DownloadCategorySheet(work: work, session: session, tr: tr) }
-  }
-}
-
 @MainActor struct DownloadCategorySheet: View {
   let work: LibraryWork
   let session: ProgressSession
@@ -660,54 +807,52 @@ import UniformTypeIdentifiers
   @State private var failed = false
   @State private var reload = 0
 
+  private var original: Set<Int64> { Set((groups ?? []).filter(\.selected).map(\.id)) }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(tr("分类")).font(.headline)
-      Text(work.title)
+    LibraryForm(title: tr("分类"), cancel: tr("取消"), saving: saving, finish: saveButton) {
+      Text(work.title).fixedSize(horizontal: false, vertical: true)
       if let groups {
         if groups.isEmpty { Text(tr("还没有分类")) }
-        ScrollView {
-          VStack(alignment: .leading) {
-            ForEach(groups, id: \.id) { row in
-              Toggle(row.name, isOn: Binding(get: { selected.contains(row.id) }, set: { checked in
-                if checked { selected.insert(row.id) } else { selected.remove(row.id) }
-              }))
-            }
-          }
+        ForEach(groups, id: \.id) { row in
+          Toggle(row.name, isOn: Binding(get: { selected.contains(row.id) }, set: { checked in
+            if checked { selected.insert(row.id) } else { selected.remove(row.id) }
+          }))
         }
       } else if !failed { ProgressView() }
       if failed {
         Text(tr("操作失败，请重试"))
         if groups == nil { Button(tr("重试")) { reload += 1 } }
       }
-      HStack {
-        Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
-        Button(tr("确定")) {
-          guard let groups, !saving else { return }
-          let original = Set(groups.filter(\.selected).map(\.id))
-          let added = Array(selected.subtracting(original)), removed = Array(original.subtracting(selected))
-          if added.isEmpty && removed.isEmpty { dismiss(); return }
-          saving = true
-          Task {
-            defer { saving = false }
-            do {
-              if favoriteOnly { try await session.editStoredFavoriteCategories(work, added: added, removed: removed) }
-              else { try await session.editDownloadCategories(work, added: added, removed: removed) }
-              dismiss()
-            }
-            catch { failed = true }
-          }
-        }.keyboardShortcut(.defaultAction).disabled(groups?.isEmpty != false)
-      }
     }
-    .padding().disabled(saving).interactiveDismissDisabled(saving)
+    .interactiveDismissDisabled(saving || selected != original)
     .task(id: reload) {
+      guard groups == nil else { return }
       do {
         let rows = try await session.downloadCategories(work)
         try Task.checkCancellation()
         selected = Set(rows.filter(\.selected).map(\.id)); groups = rows; failed = false
       } catch { if !Task.isCancelled { failed = true } }
     }
+  }
+
+  private var saveButton: some View {
+    Button(tr("确定")) {
+      guard groups != nil, !saving else { return }
+      let added = Array(selected.subtracting(original)), removed = Array(original.subtracting(selected))
+      if added.isEmpty && removed.isEmpty { dismiss(); return }
+      saving = true
+      Task {
+        defer { saving = false }
+        do {
+          if favoriteOnly { try await session.editStoredFavoriteCategories(work, added: added, removed: removed) }
+          else { try await session.editDownloadCategories(work, added: added, removed: removed) }
+          dismiss()
+        } catch { failed = true }
+      }
+    }
+    .disabled(groups?.isEmpty != false)
+    .accessibilityIdentifier("download-category-done")
   }
 }
 
@@ -732,19 +877,23 @@ import UniformTypeIdentifiers
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(tr("下载并发设置")).font(.headline)
+    let done = Button(tr("完成")) { dismiss() }.accessibilityIdentifier("download-limits-done")
+    LibraryForm(title: tr("下载并发设置"), cancel: nil, saving: saving, finish: done) {
       if values.isEmpty && !failed { ProgressView() }
-      if let current=wifiOnly {
-        Toggle(tr("仅在 Wi-Fi 下下载"),isOn:Binding(get:{current},set:{value in
+      if let current = wifiOnly {
+        Toggle(tr("仅在 Wi-Fi 下下载"), isOn: Binding(get: { current }, set: { value in
           guard !saving, value != current else { return }
-          saving=true
+          saving = true
           Task {
-            defer { saving=false }
-            do { try await session.setDownloadsOnlyOnWiFi(value);wifiChanged();wifiOnly=value;failed=false }
-            catch { failed=true }
+            defer { saving = false }
+            do {
+              try await session.setDownloadsOnlyOnWiFi(value)
+              wifiChanged()
+              wifiOnly = value
+              failed = false
+            } catch { failed = true }
           }
-        })).disabled(saving)
+        }))
       }
       ForEach(DownloadLimit.allCases, id: \.self) { limit in
         if let current = values[limit] {
@@ -762,20 +911,24 @@ import UniformTypeIdentifiers
             }
           })) {
             ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
-          }.pickerStyle(.menu).disabled(saving)
+          }.pickerStyle(.menu)
         }
       }
       if failed {
         Text(tr("操作失败，请重试"))
         Button(tr("重试")) { reload += 1 }
       }
-      Button(tr("完成")) { dismiss() }.disabled(saving)
     }
-    .padding()
     .interactiveDismissDisabled(saving)
     .task(id: reload) {
-      do { values = try await session.downloadLimits(); wifiOnly=try await session.downloadsOnlyOnWiFi(); failed = false }
-      catch { failed = true }
+      do {
+        let limits = try await session.downloadLimits()
+        let wifi = try await session.downloadsOnlyOnWiFi()
+        try Task.checkCancellation()
+        values = limits
+        wifiOnly = wifi
+        failed = false
+      } catch { if !Task.isCancelled { failed = true } }
     }
   }
 }

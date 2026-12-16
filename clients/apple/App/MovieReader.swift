@@ -109,7 +109,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
             recording: RecordingVolume?, line: Line?, playlistPermission: AuthorPlaylistPermission?, initialOffsetMS:Int64?=nil)
     async
   {
-    let closed = close()
+    let closed = close(preserveLines: line != nil)
     let generation = identity
     self.incognito = incognito
     self.playlistPermission = playlistPermission
@@ -127,6 +127,8 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
       let session = try await ProgressSession.openApplicationLibrary()
       opened = session
       let previous = recording == nil ? try await session.read(key) : nil
+      try Task.checkCancellation()
+      guard generation == identity else { throw CancellationError() }
       let route: PlaybackSession
       if let recording {
         route = try await session.recordingMedia(recording)
@@ -134,9 +136,11 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
         route = try await session.bundleMedia(bundle, node: key.chapterId)
       } else if let library {
         let choices = try await session.videoChoices(library, key: key)
+        try Task.checkCancellation()
+        guard generation == identity else { throw CancellationError() }
         if let web = choices.webPlayback() {
-          try Task.checkCancellation()
-          guard identity == generation else { throw CancellationError() }
+          options = []
+          selectedLine = nil
           self.session = session
           self.web = web
           return
@@ -150,12 +154,9 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
             }
             return lines.firstIndex { $0.label == saved.label }
           } ?? lines.firstIndex(where: { $0.preferred }) ?? 0
-        route = try await session.stream(choices, index: Int32(index))
-        acquired = route
-        try Task.checkCancellation()
-        guard identity == generation else { throw CancellationError() }
         options = lines
         selectedLine = index
+        route = try await session.stream(choices, index: Int32(index))
       } else {
         route = try await session.offlineVideo(key)
       }
@@ -216,8 +217,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
             VoiceRemoteControls.shared.refresh(self)
           } else {
             do { try PlaybackFocus.shared.claim(self, spoken: false) } catch {
-              self.interrupt()
-              self.failed = true
+              self.fail()
             }
           }
         }
@@ -307,7 +307,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     do {
       try PlaybackFocus.shared.claim(self, spoken: false)
       webPaused = false
-    } catch { failed = true }
+    } catch { fail() }
   }
 
   func setIncognito(_ enabled: Bool) {
@@ -319,28 +319,23 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   }
 
   func tick() {
-    if player?.currentItem?.status == .failed {
-      interrupt()
-      guard !failed else { return }
-      do { try route?.checkStream() }
-      catch {
-        failureMessage = siteMessage(error)
-        if case SourceFailure.ConfirmationRequired = error,
-           let session, let playbackLibrary, let key {
-          let generation = identity
-          Task { [weak self] in
-            let page = try? await session.playbackConfirmation(playbackLibrary, source: key.source)
-            if self?.identity == generation { self?.confirmation = page }
-          }
-        }
-      }
-      failed = true
-    } else {
-      checkpoint()
-    }
+    guard player?.currentItem?.status != .failed else { fail(); return }
+    checkpoint()
   }
 
-  @discardableResult func close() -> Task<Void, Never>? {
+  func fail() {
+    guard !failed else { return }
+    var confirmationSource: String?
+    do { try route?.checkStream() }
+    catch {
+      failureMessage = siteMessage(error)
+      if case SourceFailure.ConfirmationRequired = error { confirmationSource = key?.source }
+    }
+    failed = true
+    close(preserveLines: true, confirmationSource: confirmationSource)
+  }
+
+  @discardableResult func close(preserveLines: Bool = false, confirmationSource: String? = nil) -> Task<Void, Never>? {
     interrupt()
     let saved = pending
     let opened = session
@@ -348,6 +343,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     statusObservation?.invalidate()
     statusObservation = nil
     cancelPreparation()
+    player?.currentItem?.cancelPendingSeeks()
     player?.replaceCurrentItem(with: nil)
     player = nil
     web = nil
@@ -356,16 +352,25 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     session = nil
     pending = nil
     lastPosition = nil
-    options = []
-    selectedLine = nil
+    // Line names survive an unsuccessful stream. The route and player never do.
+    if !preserveLines { options = []; selectedLine = nil }
     if saved != nil || opened != nil {
       let earlier = draining
-      draining = Task {
+      let generation = identity
+      let library = playbackLibrary
+      draining = Task { [weak self] in
         await earlier?.value
-        _ = await saved?.value
+        if await saved?.value == false, self?.identity == generation, self?.failed == true {
+          self?.saveFailed = true
+        }
+        if let confirmationSource, let library, let opened, self?.identity == generation {
+          let page = try? await opened.playbackConfirmation(library, source: confirmationSource)
+          if self?.identity == generation { self?.confirmation = page }
+        }
         await opened?.close()
       }
     }
+    playbackLibrary = nil
     return draining
   }
 
@@ -487,7 +492,13 @@ enum ShortCachePlan {
       if let player=playback.player,!playback.failed {
         // Native timeline, seek and play/pause. An unvisited preloaded player is never shown.
         VideoPlayer(player:player).accessibilityIdentifier("short-native-player")
-          .task {while !Task.isCancelled {do{try await Task.sleep(nanoseconds:2_000_000_000)}catch{return};playback.tick()}}
+          .task(id: ObjectIdentifier(player)) {
+            while !Task.isCancelled {
+              do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+              guard playback.player === player, !playback.failed else { return }
+              playback.tick()
+            }
+          }
           .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)){event in
             guard let item=event.object as? AVPlayerItem,item===player.currentItem else{return}
             playback.checkpoint()
@@ -861,6 +872,129 @@ enum ShortCachePlan {
   }
 }
 
+/// Frame changes keep the AVKit host and its queues at the same structural path.
+/// Coordinates start at the leading edge, matching SwiftUI's mirrored region query.
+private struct MovieStageLayout {
+  let picture: CGRect
+  let panel: CGRect
+  let divided: Bool
+
+  init(_ proxy: GeometryProxy, native: Bool, queue: Bool, audio: Bool) {
+    let bounds = CGRect(origin: .zero, size: proxy.size)
+    var divisions: [CGRect] = []
+    #if os(iOS) && compiler(>=6.4)
+    if #available(iOS 27.1, *), native {
+      divisions = proxy.reservedRegions(kind: .division).map { region in
+        let area = region.frame
+        let margin = region.margins
+        return CGRect(x: area.minX - margin.leading, y: area.minY - margin.top,
+                      width: area.width + margin.leading + margin.trailing,
+                      height: area.height + margin.top + margin.bottom)
+      }
+    }
+    #endif
+    self.init(bounds: bounds, divisions: divisions, queue: queue, audio: audio)
+  }
+
+  init(bounds: CGRect, divisions: [CGRect], queue: Bool, audio: Bool) {
+    // Prefer the upper/leading pane for the picture and the lower/trailing pane for actions.
+    for division in divisions where bounds.intersects(division) {
+      if division.width >= division.height && division.minY >= 128 && bounds.height - division.maxY >= 96 {
+        picture = CGRect(x: 0, y: 0, width: bounds.width, height: division.minY)
+        panel = CGRect(x: 0, y: division.maxY, width: bounds.width, height: bounds.height - division.maxY)
+      } else if division.height > division.width && division.minX >= 224 && bounds.width - division.maxX >= 176 {
+        picture = CGRect(x: 0, y: 0, width: division.minX, height: bounds.height)
+        panel = CGRect(x: division.maxX, y: 0, width: bounds.width - division.maxX, height: bounds.height)
+      } else { continue }
+      divided = true
+      return
+    }
+    divided = false
+    guard queue else { picture = bounds; panel = .zero; return }
+    // Reserve a usable list column only if the media still fits. Otherwise use
+    // a compact action strip and keep the full queue reachable from its menu.
+    if bounds.width >= 320 + 264 && bounds.width > bounds.height && bounds.height >= 144 {
+      let width = min(340, max(264, bounds.width / 3))
+      (panel, picture) = bounds.divided(atDistance: width, from: .maxXEdge)
+    } else {
+      let strip: CGFloat = 50
+      let height: CGFloat
+      if audio && bounds.height >= 144 + 136 { height = max(144, min(212, bounds.height / 3)) }
+      else if bounds.height >= 320 + 136 { height = max(260, bounds.height * 0.64) }
+      else { height = max(0, bounds.height - strip) }
+      (picture, panel) = bounds.divided(atDistance: height, from: .minYEdge)
+    }
+  }
+}
+
+/// Touch controls for the lower/trailing pane. AVKit keeps its native transport
+/// and full-screen behavior in the picture pane.
+@MainActor private struct MovieDividerControls: View {
+  let player: AVPlayer
+  let tr: (String) -> String
+  let prominent: Bool
+  @State private var position: Double?
+
+  private static let clock: DateComponentsFormatter = {
+    let format = DateComponentsFormatter()
+    format.unitsStyle = .positional
+    format.allowedUnits = [.hour, .minute, .second]
+    format.zeroFormattingBehavior = .pad
+    return format
+  }()
+
+  private var toggle: some View {
+    let paused = player.timeControlStatus == .paused
+    return Button {
+      if player.timeControlStatus == .paused { player.play() } else { player.pause() }
+    } label: {
+      Image(systemName: paused ? "play.circle.fill" : "pause.circle.fill")
+        .font(.system(size: prominent ? 64 : 30))
+        .frame(minWidth: 44, minHeight: 44)
+    }
+    .buttonStyle(.plain)
+    .foregroundColor(prominent ? .white : .accentColor)
+    .accessibilityLabel(Text(tr(paused ? "播放" : "暂停")))
+    .accessibilityIdentifier("movie-division-toggle")
+  }
+
+  @ViewBuilder private var progress: some View {
+    if let duration = player.currentItem?.duration.seconds, duration.isFinite, duration > 0 {
+      let seconds = min(duration, max(0, position ?? player.currentTime().seconds))
+      let label = tr("播放进度 {seconds} 秒").replacingOccurrences(of: "{seconds}", with: String(playbackSeconds(seconds) ?? 0))
+      VStack(spacing: 0) {
+        Slider(value: Binding(get: { seconds }, set: { position = $0 }),
+               in: 0...duration, onEditingChanged: { editing in
+          guard !editing, let position else { return }
+          self.position = nil
+          player.seek(to: CMTime(seconds: position, preferredTimescale: 1000))
+        })
+        .accessibilityLabel(Text(label)).accessibilityIdentifier("movie-division-position")
+        if prominent {
+          HStack {
+            Text(verbatim: Self.clock.string(from: seconds) ?? "")
+            Spacer()
+            Text(verbatim: Self.clock.string(from: duration) ?? "")
+          }.font(.body.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+        }
+      }
+    }
+  }
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+      if prominent {
+        VStack(spacing: 20) { toggle; progress }
+          .frame(maxWidth: 380).padding(.horizontal, 24)
+          .foregroundColor(.white).tint(.white)
+          .environment(\.colorScheme, .dark)
+      } else {
+        HStack(spacing: 8) { toggle; progress }.padding(.horizontal, 8)
+      }
+    }
+  }
+}
+
 @MainActor
 struct MovieReader: View {
   let key: ChapterKey
@@ -879,12 +1013,12 @@ struct MovieReader: View {
   var voiceTimeline: VoiceSequenceState? = nil
   var voiceCaptions: ((VoiceNode)->[VoiceNode])? = nil
   var playlistPermission: AuthorPlaylistPermission? = nil
-  var playlistPrevious: (() -> Void)? = nil
-  var playlistNext: (() -> Void)? = nil
+  var playlistPrevious: String? = nil
+  var playlistNext: String? = nil
   var playlistItems: [AuthorVideoItem] = []
-  var choosePlaylistItem: ((String) -> Void)? = nil
+  var choosePlaylistItem: ((String, Bool) -> Void)? = nil
   var selectTrack: ((VoiceNode, Bool) -> Void)? = nil
-  @State private var transitioned = false
+  @State private var transition: Task<Void, Never>?
   @State private var caption: VoiceNode?
   @State private var showingVoiceInfo = false
   @State private var showingVoiceTimeline = false
@@ -897,13 +1031,19 @@ struct MovieReader: View {
   @State private var chatRetry = 0
   @State private var retry = 0
   @State private var line: MoviePlayback.Line?
-  @State private var changing = false
+  private var changing: Bool { transition != nil }
+  @State private var resumeOnLineChange: Bool?
   @State private var webReady = false
   @State private var webFailed = false
   @Environment(\.scenePhase) private var phase
   @Environment(\.privacyObscured) private var obscured
   private var voiceAudio: Bool { tracks.first(where: { $0.id == key.chapterId })?.type == "audio" }
   private var allowsBackground: Bool { voiceAudio && voiceBackground && !incognito && !obscured }
+  private var wantsPlayback: Bool {
+    if let player = playback.player { return player.timeControlStatus != .paused }
+    if playback.web != nil { return !playback.webPaused }
+    return resumeOnLineChange ?? false
+  }
   private var chatActive: Bool {
     phase == .active && !obscured && !changing && chatEnabled && chat.area != nil &&
       chat.configuredKey == key && library != nil && recording == nil && bundle == nil && !playback.failed
@@ -930,55 +1070,189 @@ struct MovieReader: View {
       } catch {voiceBackgroundError=true}
     }
   }
-  var body: some View {
-    VStack {
-      HStack {
-        if showBack {
-          Button(tr("返回")) {
-            playback.interrupt()
-            Task { if await playback.checkpoint()?.value != false { back() } }
-          }
+  private var header: some View {
+    HStack(spacing: 4) {
+      if showBack {
+        Button { afterCheckpoint(back) } label: {
+          Image(systemName: "chevron.backward").frame(minWidth: 44, minHeight: 44)
         }
-        Text(title).lineLimit(2)
-        Spacer()
-        if chat.area != nil, chat.configuredKey == key, let session = playback.session, playback.player != nil, !playback.failed {
-          MovieChatControls(chat: chat, session: session, enabled: $chatEnabled, tr: tr, retry: { chatRetry += 1 })
-        }
-        if playlistPermission != nil {
-          Menu {
-            ForEach(playlistItems) { item in
-              Button { leaveForPlaylistItem { choosePlaylistItem?(item.id) } } label: {
-                if item.id == key.workId { Label(item.title, systemImage: "checkmark") }
-                else { Text(item.title) }
-              }.disabled(item.id == key.workId)
-            }
-          } label: { Image(systemName: "list.bullet") }
-            .accessibilityLabel(Text(tr("播放列表"))).disabled(transitioned)
-          Button { leaveForPlaylistItem(playlistPrevious) } label: { Image(systemName: "backward.end") }
-            .accessibilityLabel(Text(tr("上一集"))).disabled(playlistPrevious == nil || transitioned)
-          Button { leaveForPlaylistItem(playlistNext) } label: { Image(systemName: "forward.end") }
-            .accessibilityLabel(Text(tr("下一集"))).disabled(playlistNext == nil || transitioned)
-        }
-        if playback.options.count > 1, let selected = playback.selectedLine {
-          Menu(playback.options[selected].label) {
-            ForEach(playback.options.indices, id: \.self) { index in
-              Button(playback.options[index].label) {
-                guard selected != index, !changing else { return }
-                let choice = MoviePlayback.Line(index: index, label: playback.options[index].label)
-                changing = true
-                playback.interrupt()
-                Task {
-                  defer { changing = false }
-                  if await playback.checkpoint()?.value != false {
-                    line = choice
-                    retry += 1
-                  }
-                }
+        .accessibilityLabel(Text(tr("返回"))).accessibilityIdentifier("movie-back")
+        .disabled(changing)
+      }
+      Text(verbatim: title).font(.headline).lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if chat.area != nil, chat.configuredKey == key, let session = playback.session,
+         playback.player != nil, !playback.failed {
+        MovieChatControls(chat: chat, session: session, enabled: $chatEnabled, tr: tr, retry: { chatRetry += 1 })
+      }
+      let options = playback.options
+      if let selected = playback.selectedLine, options.count > 1, options.indices.contains(selected) {
+        Menu {
+          ForEach(options.indices, id: \.self) { index in
+            Button(options[index].label) {
+              guard selected != index, !changing, playback.options == options else { return }
+              let choice = MoviePlayback.Line(index: index, label: options[index].label)
+              let resume = wantsPlayback
+              afterCheckpoint {
+                resumeOnLineChange = resume
+                line = choice
+                retry += 1
               }
             }
-          }.disabled(changing)
+          }
+        } label: {
+          Text(verbatim: options[selected].label).lineLimit(1).frame(minWidth: 44, minHeight: 44)
+        }.disabled(changing)
+      }
+    }.padding(.horizontal, 8)
+  }
+
+  @ViewBuilder private var playlistControls: some View {
+    Button { changeEpisode(playlistPrevious) } label: {
+      Image(systemName: "backward.end").frame(minWidth: 44, minHeight: 44)
+    }
+    .accessibilityLabel(Text(tr("上一集"))).accessibilityIdentifier("playlist-previous")
+    .disabled(playlistPrevious == nil)
+    Menu {
+      ForEach(playlistItems) { item in
+        Button { changeEpisode(item.id) } label: {
+          if item.id == key.workId { Label(item.title, systemImage: "checkmark") }
+          else { Text(verbatim: item.title) }
+        }.disabled(item.id == key.workId)
+      }
+    } label: { Image(systemName: "list.bullet").frame(minWidth: 44, minHeight: 44) }
+    .accessibilityLabel(Text(tr("播放列表"))).accessibilityIdentifier("playlist-items")
+    Button { changeEpisode(playlistNext) } label: {
+      Image(systemName: "forward.end").frame(minWidth: 44, minHeight: 44)
+    }
+    .accessibilityLabel(Text(tr("下一集"))).accessibilityIdentifier("playlist-next")
+    .disabled(playlistNext == nil)
+  }
+
+  @ViewBuilder private func voiceControls(_ player: AVPlayer, session: ProgressSession) -> some View {
+    if tracks.count > 1 {
+      Menu {
+        ForEach(tracks) { track in
+          Button { changeTrack(track) } label: {
+            if track.id == key.chapterId { Label(track.name, systemImage: "checkmark") }
+            else { Text(verbatim: track.name) }
+          }
+          .disabled(track.id == key.chapterId)
+          .accessibilityIdentifier("voice-track-option")
         }
-      }.padding()
+      } label: { Image(systemName: "list.bullet").frame(minWidth: 44, minHeight: 44) }
+      .accessibilityLabel(Text(tr("当前曲目"))).accessibilityValue(Text(verbatim: title))
+      .accessibilityIdentifier("voice-tracks")
+    }
+    if let state = voiceTimeline, let choices = voiceCaptions, !tracks.isEmpty {
+      Button { showingVoiceTimeline = true } label: {
+        Image(systemName: "waveform").frame(minWidth: 44, minHeight: 44)
+      }
+      .accessibilityLabel(Text(tr("合并曲目时间轴与字幕"))).accessibilityIdentifier("voice-timeline")
+      .sheet(isPresented: $showingVoiceTimeline) {
+        VoiceSequencePanel(state: state, tracks: tracks, current: key.chapterId, choices: choices,
+          read: { node in try await session.voiceCues(library, key: bundle ?? key, node: node.id) },
+          now: {
+            let t = player.currentTime().seconds
+            return t.isFinite && t >= 0 && t < 315576000 ? Int64((t * 1000).rounded()) : 0
+          }, select: { id, ms in
+            guard ms >= 0, player === playback.player, let target = tracks.first(where: { $0.id == id }) else { return }
+            showingVoiceTimeline = false
+            if id == key.chapterId { seek(player, milliseconds: ms) }
+            else { changeTrack(target, offset: ms) }
+          }, tr: tr, close: { showingVoiceTimeline = false })
+      }
+    }
+    if !captions.isEmpty {
+      Menu {
+        ForEach(captions) { node in Button(node.name) { caption = node } }
+      } label: { Image(systemName: "captions.bubble").frame(minWidth: 44, minHeight: 44) }
+      .accessibilityLabel(Text(tr("字幕"))).accessibilityIdentifier("voice-captions")
+      .sheet(item: $caption) { node in
+        VoiceCaptionPage(session: session, library: library, key: bundle ?? key, node: node, tr: tr,
+          dismiss: { caption = nil }, seek: { seek(player, milliseconds: $0) },
+          timeline: voiceTimeline, track: key.chapterId)
+      }
+    }
+    if voiceAudio || voiceInfo != nil {
+      Menu {
+        if voiceAudio {
+          Toggle(tr("后台播放"), isOn: Binding(get: { voiceBackground }, set: { setVoiceBackground($0) }))
+            .accessibilityIdentifier("voice-background")
+            .disabled(incognito || obscured || savingVoiceBackground)
+        }
+        if voiceInfo != nil { Button(tr("作品详情")) { showingVoiceInfo = true } }
+      } label: { Image(systemName: "slider.horizontal.3").frame(minWidth: 44, minHeight: 44) }
+      .accessibilityLabel(Text(tr("播放设置"))).accessibilityIdentifier("voice-settings")
+      .sheet(isPresented: $showingVoiceInfo) {
+        if let voiceInfo {
+          VoiceInformationPage(info: voiceInfo, key: key, session: incognito ? nil : session, track: title,
+            offline: bundle != nil, tr: tr, close: { showingVoiceInfo = false })
+        }
+      }
+    }
+  }
+
+  private func seek(_ player: AVPlayer, milliseconds: Int64) {
+    guard milliseconds >= 0, player === playback.player, !changing, !obscured else { return }
+    player.seek(to: CMTime(value: milliseconds, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+  }
+
+  @ViewBuilder private func queueRow(_ name: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    let label = HStack {
+      Text(verbatim: name).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+      if selected { Image(systemName: "checkmark").foregroundColor(.accentColor).accessibilityHidden(true) }
+    }.frame(minHeight: 44).padding(.horizontal, 12).contentShape(Rectangle())
+    if selected {
+      label.font(.headline).accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isSelected).accessibilityIdentifier("movie-queue-current")
+    } else {
+      Button(action: action) { label }.accessibilityIdentifier("movie-queue-option")
+    }
+  }
+
+  private var queueList: some View {
+    ScrollViewReader { scroll in
+      List {
+        if playlistPermission != nil {
+          ForEach(playlistItems) { item in
+            queueRow(item.title, selected: item.id == key.workId) {
+              changeEpisode(item.id)
+            }
+          }
+        } else {
+          ForEach(tracks) { track in
+            queueRow(track.name, selected: track.id == key.chapterId) { changeTrack(track) }
+          }
+        }
+      }
+      .listStyle(.plain)
+      .onAppear { scroll.scrollTo(playlistPermission != nil ? key.workId : key.chapterId, anchor: .center) }
+    }
+  }
+
+  private func controlPanel(_ layout: MovieStageLayout, queue: Bool) -> some View {
+    VStack(spacing: 0) {
+      if layout.divided, let player = playback.player {
+        MovieDividerControls(player: player, tr: tr, prominent: !queue && layout.panel.height >= 190)
+          .disabled(phase != .active)
+      }
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 4) {
+          if playlistPermission != nil { playlistControls }
+          if let player = playback.player, let session = playback.session {
+            voiceControls(player, session: session)
+          }
+        }
+      }.fixedSize(horizontal: false, vertical: true)
+      if layout.panel.height >= (layout.divided ? 176 : 128) && (!tracks.isEmpty || playlistPermission != nil) {
+        queueList
+      }
+    }.disabled(changing || obscured)
+  }
+
+  private var media: some View {
+    VStack {
       if playback.failed {
         if let page = playback.confirmation {
           Text(tr("站点需要在浏览器中确认后访问"))
@@ -1023,54 +1297,34 @@ struct MovieReader: View {
               index + 1 < tracks.count else { return }
             changeTrack(tracks[index + 1], play: true, offset:0)
           }
-        if let state=voiceTimeline,let choices=voiceCaptions,!tracks.isEmpty,let session=playback.session {
-          Button(tr("合并曲目时间轴与字幕")){showingVoiceTimeline=true}
-            .sheet(isPresented:$showingVoiceTimeline) {
-              VoiceSequencePanel(state:state,tracks:tracks,current:key.chapterId,choices:choices,
-                read:{node in try await session.voiceCues(library,key:bundle ?? key,node:node.id)},
-                now:{
-                  let t=player.currentTime().seconds
-                  return t.isFinite && t>=0 && t<315576000 ? Int64((t*1000).rounded()) : 0
-                },select:{id,ms in
-                  guard ms>=0,let target=tracks.first(where:{$0.id==id}) else{return}
-                  showingVoiceTimeline=false
-                  if id==key.chapterId { player.seek(to:CMTime(value:ms,timescale:1000),toleranceBefore:.zero,toleranceAfter:.zero) }
-                  else { changeTrack(target,offset:ms) }
-                },tr:tr,close:{showingVoiceTimeline=false})
-            }
-        }
-        if let voiceInfo, !tracks.isEmpty {
-          Button(tr("作品详情")) {showingVoiceInfo=true}
-            .sheet(isPresented:$showingVoiceInfo) {
-              VoiceInformationPage(info:voiceInfo, key:key, session:incognito ? nil:playback.session, track:title, offline:bundle != nil, tr:tr,
-                close:{showingVoiceInfo=false})
-            }
-        }
-        if tracks.count > 1 {
-          Menu(tr("当前曲目")) {
-            ForEach(tracks) { track in
-              Button(track.name) { changeTrack(track) }.disabled(track.id == key.chapterId || transitioned)
-            }
-          }
-        }
-        if voiceAudio {
-          Toggle(tr("后台播放"),isOn:Binding(get:{voiceBackground},set:setVoiceBackground))
-            .disabled(incognito || obscured || savingVoiceBackground || playback.session == nil)
-          if voiceBackgroundError { Text(tr("后台播放不可用")) }
-        }
-        if let session = playback.session, !captions.isEmpty {
-          Menu(tr("字幕")) {
-            ForEach(captions) { node in Button(node.name) { caption = node } }
-          }.sheet(item: $caption) { node in
-            VoiceCaptionPage(session: session, library: library, key: bundle ?? key, node: node, tr: tr,
-              dismiss: { caption = nil }, seek: { milliseconds in
-                player.seek(to: CMTime(value: milliseconds, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
-              })
-          }
-        }
-        if playback.saveFailed { Button(tr("保存失败，请重试")) { playback.checkpoint() } }
       } else {
         ProgressView()
+      }
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      header
+      GeometryReader { proxy in
+        let queue = playlistPermission != nil || (playback.player != nil && (!tracks.isEmpty || !captions.isEmpty))
+        let layout = MovieStageLayout(proxy, native: playback.player != nil, queue: queue, audio: voiceAudio)
+        ZStack(alignment: .topLeading) {
+          media
+            .frame(width: layout.picture.width, height: layout.picture.height)
+          if !layout.panel.isEmpty {
+            controlPanel(layout, queue: queue)
+              .frame(width: layout.panel.width, height: layout.panel.height)
+              .padding(.leading, layout.panel.minX)
+              .padding(.top, layout.panel.minY)
+          }
+        }
+        .background(layout.divided && !queue ? Color.black : Color.clear)
+      }
+      if voiceBackgroundError { Text(tr("后台播放不可用")) }
+      if playback.saveFailed {
+        if playback.player != nil { Button(tr("保存失败，请重试")) { playback.checkpoint() } }
+        else { Text(tr("保存失败")) }
       }
     }
     .task(id: retry) {
@@ -1096,8 +1350,12 @@ struct MovieReader: View {
       }
     }
     .onChange(of: playback.player) { player in
-      if (!tracks.isEmpty || playlistPermission != nil) && playOnOpen && !obscured && phase == .active { player?.play() }
+      guard let player else { return }
+      let resume = resumeOnLineChange ?? ((!tracks.isEmpty || playlistPermission != nil) && playOnOpen)
+      resumeOnLineChange = nil
+      if resume && !obscured && phase == .active { player.play() }
     }
+    .onChange(of: webFailed) { if $0, playback.web != nil { playback.fail() } }
     .onChange(of: phase) { if $0 != .active { leavingForeground() } else {syncVoiceControls()} }
     .onReceive(NotificationCenter.default.publisher(for:.parkPlaybackFocusClaimed)) { event in
       if let owner=event.object as? MoviePlayback, owner === playback { syncVoiceControls() }
@@ -1111,15 +1369,21 @@ struct MovieReader: View {
     .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { event in
       guard playlistPermission != nil, phase == .active, !obscured,
             let item = event.object as? AVPlayerItem, playback.player?.currentItem === item else { return }
-      leaveForPlaylistItem(playlistNext)
+      changeEpisode(playlistNext, play: true)
     }
     #if os(macOS)
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in leavingForeground() }
     #endif
-    .onChange(of: obscured) { if $0 { playback.interrupt() } }
+    .onChange(of: obscured) { hidden in
+      if hidden {
+        dismissVoiceSheets()
+        playback.interrupt()
+      }
+    }
     .onChange(of: incognito) { enabled in
       playback.setIncognito(enabled)
-      voiceTimeline?.clear();showingVoiceTimeline=false;showingVoiceInfo=false
+      voiceTimeline?.clear()
+      dismissVoiceSheets()
       if enabled && VoiceRemoteControls.shared.owns(playback) { playback.interrupt() } else {syncVoiceControls()}
     }
     #if os(iOS)
@@ -1132,7 +1396,12 @@ struct MovieReader: View {
         }
       }
     #endif
-    .onDisappear { chat.stop(); playback.close() }
+    .onDisappear {
+      transition?.cancel()
+      transition = nil
+      chat.stop()
+      playback.close()
+    }
   }
   @ViewBuilder private func movieSurface(_ player: AVPlayer) -> some View {
     #if os(iOS)
@@ -1148,27 +1417,38 @@ struct MovieReader: View {
     #endif
   }
 
-  private func leaveForPlaylistItem(_ action: (() -> Void)?) {
-    guard !transitioned, let action else { return }
-    transitioned = true
+  // Never let a delayed save switch a route the user has already left.
+  private func afterCheckpoint(_ action: (() -> Void)?) {
+    guard !changing, let action else { return }
     playback.interrupt()
-    Task {
-      if await playback.checkpoint()?.value != false { action() }
-      else { transitioned = false }
+    let saved = playback.checkpoint()
+    transition = Task {
+      let allowed = await saved?.value != false
+      guard !Task.isCancelled else { return }
+      transition = nil
+      if allowed { action() }
     }
   }
 
-  private func changeTrack(_ track: VoiceNode, play: Bool? = nil, offset:Int64?=nil) {
-    guard !transitioned, let selectTrack else { return }
-    let resume = play ?? (playback.player?.timeControlStatus != .paused && playback.player != nil)
-    transitioned = true
-    playback.interrupt()
-    Task {
-      defer { transitioned = false }
-      if await playback.checkpoint()?.value != false {
-        voiceTimeline?.cancel();if let offset{voiceTimeline?.request(track.id,offset)}
-        selectTrack(track, resume)
-      }
+  private func dismissVoiceSheets() {
+    showingVoiceTimeline = false
+    showingVoiceInfo = false
+    caption = nil
+  }
+
+  private func changeEpisode(_ id: String?, play: Bool? = nil) {
+    guard let id, let choosePlaylistItem else { return }
+    let resume = play ?? wantsPlayback
+    afterCheckpoint { choosePlaylistItem(id, resume) }
+  }
+
+  private func changeTrack(_ track: VoiceNode, play: Bool? = nil, offset: Int64? = nil) {
+    guard let selectTrack else { return }
+    let resume = play ?? wantsPlayback
+    afterCheckpoint {
+      voiceTimeline?.cancel()
+      if let offset { voiceTimeline?.request(track.id, offset) }
+      selectTrack(track, resume)
     }
   }
 

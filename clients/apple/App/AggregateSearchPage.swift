@@ -616,31 +616,57 @@ import SwiftUI
   @State private var loadID=0
   @State private var operation:Task<Void,Never>?
   @State private var generation=UUID()
-  var body:some View {
-    VStack(alignment:.leading){
-      HStack{Text(tr(original==nil ? "目标语言":"多语言搜索")).font(.headline);Spacer();Button(tr("取消")){cancel();close()}}
-      if let original{
-        Text(original).textSelection(.enabled)
-        Text(tr("将关键词翻译为所选语言，同时搜索原词和译词并合并结果。")).font(.caption)
-        Text(tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。")).font(.caption).foregroundStyle(.secondary)
+  @ViewBuilder private var confirm: some View {
+    if operation != nil {
+      ProgressView()
+    } else {
+      Button(tr(original == nil ? "保存" : "多语言搜索")) { apply() }
+        .disabled(!ready || (original != nil && (selected.isEmpty || original?.isEmpty == true || library == nil)))
+        .accessibilityIdentifier("search-translation-confirm")
+    }
+  }
+
+  var body: some View {
+    LibraryForm(title: tr("目标语言"), cancel: tr("取消"), saving: false,
+                onCancel: { cancel(); close() }, finish: confirm) {
+      if !ready {
+        if let error {
+          Text(tr(error))
+          Button(tr("重试")) { self.error = nil; loadID += 1 }
+        } else { ProgressView() }
+      }
+      if let original {
+        Section {
+          Text(verbatim: original).textSelection(.enabled)
+          Text(tr("将关键词翻译为所选语言，同时搜索原词和译词并合并结果。")).font(.callout)
+          Text(tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。"))
+            .font(.footnote).fixedSize(horizontal: false, vertical: true)
+        }
       }
       if ready {
-        List{
-          ForEach(languages.indices,id:\.self){i in
-            let opt=languages[i]
-            Toggle(opt.1,isOn:Binding(get:{selected.contains(opt.0)},set:{on in if on{selected.insert(opt.0)}else{selected.remove(opt.0)}}))
+        Section {
+          ForEach(languages.indices, id: \.self) { index in
+            let (code, name) = languages[index]
+            Toggle(name, isOn: Binding(get: { selected.contains(code) }, set: { on in
+              if on { selected.insert(code) } else { selected.remove(code) }
+            }))
+            .accessibilityIdentifier("search-translation-" + code)
           }
         }.disabled(operation != nil)
-        if let error {Text(tr(error)).foregroundStyle(.secondary)}
-        Button(tr(original==nil ? "保存":"多语言搜索")){apply()}
-          .disabled(operation != nil || (original != nil && (selected.isEmpty || original?.isEmpty==true || library==nil)))
-        if operation != nil {ProgressView()}
-      }else if let error { Text(tr(error));Button(tr("重试")){self.error=nil;loadID+=1} }
-      else{ProgressView()}
-    }.padding().task(id:loadID){
-      do{let words=try await session.searchTranslationTargets();try Task.checkCancellation();selected=Set(words);ready=true}
-      catch{if !Task.isCancelled{self.error="保存失败，请重试"}}
-    }.onDisappear{cancel()}
+      }
+    }
+    .alert(error.map(tr) ?? "", isPresented: Binding(
+      get: { ready && error != nil }, set: { if !$0 { error = nil } }
+    )) { Button(tr("确定"), role: .cancel) {} }
+    .task(id: loadID) {
+      do {
+        let words = try await session.searchTranslationTargets()
+        try Task.checkCancellation()
+        selected = Set(words)
+        ready = true
+      } catch { if !Task.isCancelled { self.error = "保存失败，请重试" } }
+    }
+    .onDisappear { cancel() }
   }
   private func cancel(){generation=UUID();operation?.cancel();operation=nil}
   private func apply(){

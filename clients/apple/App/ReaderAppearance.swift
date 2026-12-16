@@ -9,6 +9,130 @@ import UIKit
 import AppKit
 #endif
 
+/// Physical coordinates, independent of both the interface language and the book's reading order.
+struct ComicViewport: Equatable {
+    let size: CGSize
+    let left: CGFloat
+    let right: CGFloat
+    let controlsWidth: CGFloat
+    let controlsCenter: CGFloat
+    private let horizontalDivision: Bool
+
+    init(size: CGSize = .zero, divisions: [CGRect] = [], occlusions: [CGRect] = []) {
+        self.size = size
+        let bounds = CGRect(origin: .zero, size: size)
+        let seams = divisions.map { $0.intersection(bounds) }.filter { !$0.isNull }
+        horizontalDivision = seams.contains { $0.width > $0.height }
+        let vertical = seams.filter { $0.height > $0.width }
+        left = vertical.map(\.minX).min() ?? size.width / 2
+        right = size.width - (vertical.map(\.maxX).max() ?? size.width / 2)
+
+        // Keep the thumb and counter on a continuous length of the bottom edge.
+        let edge = CGRect(x: 0, y: size.height - 80, width: size.width, height: 80)
+        let blocks = (vertical + occlusions).filter { $0.intersects(edge) }.sorted { $0.minX < $1.minX }
+        var start: CGFloat = 0, longest: ClosedRange<CGFloat> = 0...0
+        for rect in blocks + [CGRect(x: size.width, y: 0, width: 0, height: 0)] {
+            if rect.minX - start > longest.upperBound - longest.lowerBound { longest = start...rect.minX }
+            start = max(start, rect.maxX)
+        }
+        controlsWidth = min(520, longest.upperBound - longest.lowerBound)
+        controlsCenter = (longest.lowerBound + longest.upperBound) / 2
+    }
+
+    func allowsPair(_ preference: String?) -> Bool {
+        // Leave each page a readable column even in compact windows and split views.
+        guard !horizontalDivision, min(left, right) >= 280 else { return false }
+        return preference == "always" || (preference == "landscape" && size.width > size.height)
+    }
+}
+
+extension ComicViewport {
+    init(_ area: GeometryProxy) {
+        #if os(iOS) && compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            self.init(size: area.size,
+                      divisions: area.reservedRegions(kind: .division, layoutDirectionBehavior: .fixed).map(\.frame),
+                      occlusions: area.reservedRegions(kind: .occlusion, layoutDirectionBehavior: .fixed).map(\.frame))
+            return
+        }
+        #endif
+        self.init(size: area.size)
+    }
+}
+
+extension View {
+    @ViewBuilder func comicControlSurface() -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            self.glassEffect(.regular, in: Capsule())
+        } else {
+            self.background(.regularMaterial, in: Capsule())
+        }
+        #else
+        self.background(.regularMaterial, in: Capsule())
+        #endif
+    }
+}
+
+#if os(iOS)
+/// A cancelled touch must discard the preview, even if the window changed screens mid-drag.
+@MainActor struct ComicPageSlider: UIViewRepresentable {
+    let current: Int32
+    let count: Int32
+    let label: String
+    @Binding var preview: Double?
+    let turn: (Int32) -> Void
+
+    final class Control: UISlider {
+        var owner: ComicPageSlider?
+        private var cancelling = false
+
+        @objc func previewPage() {
+            owner?.preview = Double(value.rounded())
+        }
+
+        @objc func finish() {
+            guard !cancelling, let owner else { return }
+            owner.preview = nil
+            let page = Int32(clamping: Int(value.rounded()))
+            value = Float(page)
+            if page != owner.current { owner.turn(page) }
+        }
+
+        override func cancelTracking(with event: UIEvent?) {
+            cancelling = true
+            defer { cancelling = false }
+            super.cancelTracking(with: event)
+            if let owner {
+                value = Float(owner.current)
+                owner.preview = nil
+            }
+        }
+
+        override func accessibilityIncrement() { value += 1; finish() }
+        override func accessibilityDecrement() { value -= 1; finish() }
+    }
+
+    func makeUIView(context: Context) -> Control {
+        let slider = Control()
+        slider.isContinuous = false
+        slider.accessibilityIdentifier = "reader-progress"
+        slider.addTarget(slider, action: #selector(Control.previewPage), for: [.touchDragInside, .touchDragOutside])
+        slider.addTarget(slider, action: #selector(Control.finish), for: .valueChanged)
+        return slider
+    }
+
+    func updateUIView(_ slider: Control, context: Context) {
+        slider.owner = self
+        slider.isEnabled = context.environment.isEnabled
+        slider.accessibilityLabel = label
+        slider.maximumValue = Float(max(1, count - 1))
+        if !slider.isTracking { slider.value = Float(preview ?? Double(current)) }
+        slider.accessibilityValue = "\(Int(preview ?? Double(current)) + 1) / \(count)"
+    }
+}
+#endif
+
 struct ReaderTaps: ViewModifier {
     let tap: (UnitPoint) -> Void
     let doubleTap: (UnitPoint) -> Void

@@ -31,6 +31,21 @@ struct VoiceTimelineGeometry {
   @Published var joined=false
   @Published private(set) var durations:[String:Int64]=[:]
   private var pending:(String,Int64)?
+  private var subtitles: [String: [String: [VoiceCue]]] = [:]
+  private var generation = UUID()
+
+  // Only an explicitly opened caption of the playing track can fetch data.
+  // Other tracks in the joined timeline may reuse cues from this session.
+  func cues(track: String, node: String, current: Bool, read: () async throws -> [VoiceCue]) async throws -> [VoiceCue] {
+    if let cached = subtitles[track]?[node] { return cached }
+    guard current else { return [] }
+    let token = generation
+    let found = try await read()
+    try Task.checkCancellation()
+    guard generation == token else { throw CancellationError() }
+    subtitles[track, default: [:]][node] = found
+    return found
+  }
   func length(_ id:String,_ seconds:Double) {
     guard seconds.isFinite,seconds>0,seconds<315576000 else{return}
     let n=Int64((seconds*1000).rounded());if n>0 && durations[id] != n{durations[id]=n}
@@ -39,7 +54,13 @@ struct VoiceTimelineGeometry {
   func requestedOffset(_ id:String)->Int64?{pending.flatMap{$0.0==id ? $0.1:nil}}
   func acknowledge(_ id:String,ms:Int64){if let p=pending,p.0==id,p.1==ms{pending=nil}}
   func cancel(){pending=nil}
-  func clear(){pending=nil;durations=[:];joined=false}
+  func clear() {
+    generation = UUID()
+    pending = nil
+    durations = [:]
+    subtitles = [:]
+    joined = false
+  }
 }
 
 @MainActor struct VoiceSequencePanel:View {
@@ -70,44 +91,72 @@ struct VoiceTimelineGeometry {
     let rows=currentSection.map(choices) ?? []
     let node=rows.first{$0.id==subtitle} ?? rows.first
     let request=CueRequest(track:currentSection?.id ?? "",node:node?.id ?? "",retry:retry)
-    VStack(alignment:.leading) {
-      HStack {Button(tr("返回"),action:close);Spacer();Text(tr("当前曲目")).font(.headline)}
-      Toggle(tr("合并曲目时间轴与字幕"),isOn:$state.joined)
-        .onChange(of:state.joined){_ in selected=current;subtitle="";drag=nil}
-      if let span {
-        TimelineView(.periodic(from:.now,by:0.5)) { _ in
-          Slider(value:Binding(get:{drag ?? Double(span.position(current,now()) ?? 0)},set:{drag=$0}),
-            in:0...Double(span.duration),onEditingChanged:{editing in
-              guard !editing,let value=drag else{return};drag=nil
-              let pos=span.target(Int64(value.rounded()));select(pos.id,pos.ms)
-            }).accessibilityLabel(Text(tr("当前曲目")))
+    VStack(spacing: 0) {
+      HStack {
+        Button(action: close) {
+          Image(systemName: "chevron.backward").frame(minWidth: 44, minHeight: 44)
+        }.accessibilityLabel(Text(tr("返回"))).accessibilityIdentifier("voice-timeline-close")
+        Text(tr("当前曲目")).font(.headline).lineLimit(1)
+        Spacer()
+      }.padding(.horizontal, 8)
+      List {
+        Toggle(tr("合并曲目时间轴与字幕"), isOn: $state.joined)
+          .accessibilityIdentifier("voice-timeline-joined")
+          .onChange(of: state.joined) { _ in selected = current; subtitle = ""; drag = nil }
+        if let span {
+          TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            Slider(value: Binding(get: { drag ?? Double(span.position(current, now()) ?? 0) }, set: { drag = $0 }),
+              in: 0...Double(span.duration), onEditingChanged: { editing in
+                guard !editing, let value = drag else { return }
+                drag = nil
+                let pos = span.target(Int64(exactly: value.rounded()) ?? span.duration)
+                select(pos.id, pos.ms)
+              })
+              .accessibilityLabel(Text(tr("当前曲目"))).accessibilityIdentifier("voice-position")
+          }
         }
+        if state.joined {
+          Picker(tr("当前曲目"), selection: Binding(get: { currentSection?.id ?? "" }, set: { selected = $0; subtitle = "" })) {
+            ForEach(shown) { Text(verbatim: $0.name).tag($0.id) }
+          }.pickerStyle(.menu)
+        }
+        if !rows.isEmpty {
+          Picker(tr("字幕"), selection: Binding(get: { node?.id ?? "" }, set: { subtitle = $0 })) {
+            ForEach(rows) { Text(verbatim: $0.name).tag($0.id) }
+          }.pickerStyle(.menu)
+        }
+        if let section = currentSection, section.id != current {
+          Button { select(section.id, 0) } label: { Label(section.name, systemImage: "arrow.right.circle") }
+            .accessibilityIdentifier("voice-timeline-switch")
+        }
+        if wait { ProgressView() }
+        else if failed { Button(tr("重试")) { retry += 1 } }
+        else if loaded == request && !cues.isEmpty {
+          let snapshot = cues
+          Section {
+            ForEach(snapshot.indices, id: \.self) { index in
+              let cue = snapshot[index]
+              Button { select(request.track, cue.startMs) } label: { Text(verbatim: cue.text) }
+                .accessibilityIdentifier("voice-timeline-cue")
+            }
+          } header: { Text(verbatim: currentSection?.name ?? "") }
+        } else if request.track == current || rows.isEmpty {
+          Text(tr("暂无字幕")).foregroundColor(.secondary)
+        }
+      }.listStyle(.plain)
+    }.task(id: request) {
+      cues = []; loaded = nil; failed = false; wait = false
+      guard let node else { return }
+      wait = true
+      do {
+        let found = try await state.cues(track: request.track, node: node.id, current: request.track == current) {
+          try await read(node)
+        }
+        try Task.checkCancellation()
+        cues = found; loaded = request; wait = false
+      } catch {
+        if !Task.isCancelled { failed = true; wait = false }
       }
-      if state.joined {
-        Picker(tr("当前曲目"),selection:Binding(get:{currentSection?.id ?? ""},set:{selected=$0;subtitle=""})) {
-          ForEach(shown){Text(verbatim:$0.name).tag($0.id)}
-        }.pickerStyle(.menu)
-      }
-      if !rows.isEmpty {
-        Picker(tr("字幕"),selection:Binding(get:{node?.id ?? ""},set:{subtitle=$0})) {
-          ForEach(rows){Text(verbatim:$0.name).tag($0.id)}
-        }.pickerStyle(.menu)
-      }
-      if let section=currentSection,section.id != current {
-        Button(section.name){select(section.id,0)}
-      }
-      if wait {ProgressView()}else if failed{Button(tr("重试")){retry += 1}}
-      else if loaded==request && !cues.isEmpty {
-        List(cues.indices,id:\.self){i in
-          Button { select(request.track,cues[i].startMs) } label:{Text(verbatim:cues[i].text)}
-        }.id(request)
-      } else {Text(tr("暂无内容")).foregroundColor(.secondary)}
-    }.padding().task(id:request){
-      cues=[];loaded=nil;failed=false;wait=false
-      guard let node else{return}
-      wait=true
-      do{let found=try await read(node);try Task.checkCancellation();cues=found;loaded=request;wait=false}
-      catch{if !Task.isCancelled{failed=true;wait=false}}
     }
   }
 }
@@ -387,26 +436,41 @@ enum VoiceScriptPage {
   let tr: (String) -> String
   let dismiss: () -> Void
   let seek: ((Int64) -> Void)?
+  var timeline: VoiceSequenceState? = nil
+  var track: String? = nil
   @State private var attempt = 0
   @State private var cues: [VoiceCue]?
   @State private var failed = false
 
   var body: some View {
-    VStack(alignment: .leading) {
-      Button(tr("返回"), action: dismiss).padding(.horizontal)
-      Text(node.name).font(.headline).padding(.horizontal)
+    VStack(spacing: 0) {
+      HStack {
+        Button(action: dismiss) {
+          Image(systemName: "chevron.backward").frame(minWidth: 44, minHeight: 44)
+        }.accessibilityLabel(Text(tr("返回"))).accessibilityIdentifier("voice-captions-close")
+        Text(verbatim: node.name).font(.headline).lineLimit(1)
+        Spacer()
+      }.padding(.horizontal, 8)
       if let cues {
         List(cues.indices, id: \.self) { index in
           let cue = cues[index]
           if let seek {
-            Button(cue.text) { seek(cue.startMs); dismiss() }
+            Button(cue.text) { seek(cue.startMs); dismiss() }.accessibilityIdentifier("voice-caption-cue")
           } else { Text(cue.text) }
-        }
+        }.listStyle(.plain)
+        if cues.isEmpty { Text(tr("暂无字幕")) }
       } else if failed { Button(tr("重试")) { attempt += 1 } } else { ProgressView() }
     }.task(id: attempt) {
       do {
         failed = false
-        cues = try await session.voiceCues(library, key: key, node: node.id)
+        let found: [VoiceCue]
+        if let timeline, let track {
+          found = try await timeline.cues(track: track, node: node.id, current: true) {
+            try await session.voiceCues(library, key: key, node: node.id)
+          }
+        } else { found = try await session.voiceCues(library, key: key, node: node.id) }
+        try Task.checkCancellation()
+        cues = found
       } catch { if !Task.isCancelled { failed = true } }
     }
   }

@@ -2,11 +2,11 @@ import Foundation
 import SwiftUI
 #if os(iOS)
 import UIKit
-private typealias ReadingFont = UIFont
+typealias NovelReadingFont = UIFont
 private typealias ReadingColor = UIColor
 #elseif os(macOS)
 import AppKit
-private typealias ReadingFont = NSFont
+typealias NovelReadingFont = NSFont
 private typealias ReadingColor = NSColor
 #endif
 
@@ -15,14 +15,20 @@ struct NovelScrollStyle:Equatable {
   var size:CGFloat;var family:String;var bold:Bool;var justified:Bool
   var spacing:CGFloat;var leading:CGFloat;var gap:CGFloat;var indent:Bool
   var theme:String;var dark:Bool
-  fileprivate func attributes(_ ink:CGColor)->[NSAttributedString.Key:Any] {
-    let weight:ReadingFont.Weight=bold ? .bold:.regular
-    let font:ReadingFont
+  var chineseFont: String?
+
+  // Core Text and TextKit must resolve exactly the same typeface, including the fallback.
+  var font: NovelReadingFont {
+    let weight: NovelReadingFont.Weight = bold ? .bold : .regular
     switch family {
-    case "system":font = .systemFont(ofSize:size,weight:weight)
-    case "monospace":font = .monospacedSystemFont(ofSize:size,weight:weight)
-    default:font=ReadingFont(name:bold ? "TimesNewRomanPS-BoldMT":"TimesNewRomanPSMT",size:size) ?? .systemFont(ofSize:size,weight:weight)
+    case "system": return .systemFont(ofSize:size,weight:weight)
+    case "monospace": return .monospacedSystemFont(ofSize:size,weight:weight)
+    default:
+      let name = chineseFont ?? (bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT")
+      return NovelReadingFont(name: name, size: size) ?? .systemFont(ofSize:size,weight:weight)
     }
+  }
+  fileprivate func attributes(_ ink:CGColor)->[NSAttributedString.Key:Any] {
     let p=NSMutableParagraphStyle()
     p.alignment=justified ? .justified:.natural
     p.baseWritingDirection = .natural
@@ -104,16 +110,16 @@ struct NovelBrightnessLease {
 #if os(iOS)
 @MainActor struct NovelScreenBrightness:UIViewRepresentable {
   let request:Double?
-  let availability:(Bool)->Void
+  let availability:(Double?)->Void
   @MainActor final class Probe:UIView {
     private var state=NovelBrightnessLease()
     private weak var managed:UIScreen?
-    private var available:Bool?
+    private var brightness:Double?
     var request:Double?
-    var changed:((Bool)->Void)?
+    var changed:((Double?)->Void)?
     override init(frame:CGRect){
       super.init(frame:frame);isUserInteractionEnabled=false
-      for name in [UIScene.didActivateNotification,UIScene.willDeactivateNotification,UIScene.didEnterBackgroundNotification,UIScene.didDisconnectNotification]{
+      for name in [UIScene.didActivateNotification,UIScene.willDeactivateNotification,UIScene.didEnterBackgroundNotification,UIScene.didDisconnectNotification,UIScreen.brightnessDidChangeNotification]{
         NotificationCenter.default.addObserver(self,selector:#selector(changing),name:name,object:nil)
       }
     }
@@ -121,23 +127,42 @@ struct NovelBrightnessLease {
     deinit{NotificationCenter.default.removeObserver(self)}
     @objc func changing(){Task{@MainActor [weak self] in self?.refresh()}}
     override func didMoveToWindow(){super.didMoveToWindow();refresh()}
+    // A window can move to a different display without detaching this view.
+    override func layoutSubviews(){super.layoutSubviews();refresh()}
     func releaseScreen(){
       if let screen=managed,let restore=state.change(request:nil,actual:Double(screen.brightness)){screen.brightness=CGFloat(restore)}
+      state = NovelBrightnessLease()
       managed=nil
     }
     func refresh(){
-      let scene=window?.windowScene
-      let active=UIApplication.shared.connectedScenes.compactMap{$0 as? UIWindowScene}.filter{
-        $0.activationState == .foregroundActive && $0.screen === scene?.screen
+      guard let scene = window?.windowScene, scene.session.role == .windowApplication,
+            scene.activationState == .foregroundActive, scene.screen.mirrored == nil,
+            !UIApplication.shared.connectedScenes.contains(where: {
+              $0 !== scene && $0.activationState == .foregroundActive && ($0 as? UIWindowScene)?.screen === scene.screen
+            }) else {
+        releaseScreen()
+        publish(nil)
+        return
       }
-      let eligible=scene?.screen === UIScreen.main && scene?.activationState == .foregroundActive && active.count==1
-      if available != eligible{
-        available=eligible
-        Task{@MainActor [weak self] in guard let self,self.available==eligible else{return};self.changed?(eligible)}
+      let screen = scene.screen
+      if managed !== screen { releaseScreen() }
+      if let request, (0...1).contains(request) {
+        managed = screen
+        if let next = state.change(request:request,actual:Double(screen.brightness)) {
+          screen.brightness = CGFloat(next)
+        }
+      } else {
+        releaseScreen()
       }
-      guard eligible,let screen=scene?.screen,let request else{releaseScreen();return}
-      if managed !== screen{releaseScreen();managed=screen}
-      if let next=state.change(request:request,actual:Double(screen.brightness)){screen.brightness=CGFloat(next)}
+      publish(Double(screen.brightness))
+    }
+    private func publish(_ value: Double?) {
+      guard brightness != value else { return }
+      brightness = value
+      Task { @MainActor [weak self] in
+        guard let self, self.brightness == value else { return }
+        self.changed?(value)
+      }
     }
   }
   func makeUIView(context:Context)->Probe{Probe(frame:.zero)}
@@ -150,54 +175,78 @@ struct NovelBrightnessLease {
 struct NovelScrollAnchorGate {
   private(set) var requested:Int32?
   private var reported:[Int32]=[]
+  var dragging: Int32?
   mutating func report(_ value:Int32)->Bool {
+    dragging = nil
     guard reported.last != value, !(reported.isEmpty && requested==value) else{return false}
     reported.append(value)
     if reported.count>24{reported.removeFirst(reported.count-24)}
     return true
   }
-  mutating func shouldSeek(_ value:Int32,reflow:Bool)->Bool {
-    if reflow {requested=value;reported=[];return true}
-    guard requested != value else{return false}
-    requested=value
-    if let i=reported.lastIndex(of:value){reported.removeFirst(i+1);return false}
-    reported=[];return true
+  mutating func seekTarget(_ value: Int32, reflow: Bool) -> Int32? {
+    if requested != value {
+      requested = value
+      if let i = reported.lastIndex(of: value) {
+        reported.removeFirst(i + 1)
+      } else {
+        reported.removeAll()
+        dragging = nil
+        return value
+      }
+    }
+    // A fold can finish before the latest scroll has been persisted.
+    return reflow ? (dragging ?? reported.last ?? value) : nil
   }
 }
 
 #if os(iOS)
 extension NovelScrollingText:UIViewRepresentable {
+  final class ReadingView: UITextView {
+    weak var coordinator: Coordinator?
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      coordinator?.restorePosition(in: self)
+    }
+  }
   @MainActor final class Coordinator:NSObject,UITextViewDelegate,UIGestureRecognizerDelegate {
     var owner:NovelScrollingText
     var style:NovelScrollStyle?
     var identity:NSString?
     var gate=NovelScrollAnchorGate()
-    var width:CGFloat=0
+    var layoutSize: CGSize = .zero
+    private var restoring = false
     var delivery:Task<Void,Never>?
     private let autoClock=NovelScrollClock()
     func stop(){autoClock.stop();delivery?.cancel()}
     init(_ parent:NovelScrollingText){owner=parent}
-    func userLocation(_ v:UITextView) {
+    private func firstVisibleCharacter(in v: UITextView) -> Int32? {
       let lm=v.layoutManager, tc=v.textContainer
-      guard lm.numberOfGlyphs>0 else{return}
+      guard lm.numberOfGlyphs>0 else{return nil}
       let point=CGPoint(x:tc.lineFragmentPadding+0.5,y:max(0,v.contentOffset.y+v.adjustedContentInset.top-v.textContainerInset.top+0.5))
       let glyph=lm.glyphIndex(for:point,in:tc)
-      let line=lm.lineFragmentUsedRect(forGlyphAt:min(glyph,lm.numberOfGlyphs-1),effectiveRange:nil)
-      let visible=lm.glyphRange(forBoundingRect:line,in:tc)
+      var visible = NSRange()
+      _ = lm.lineFragmentUsedRect(forGlyphAt:min(glyph,lm.numberOfGlyphs-1),effectiveRange:&visible)
       let char=lm.characterRange(forGlyphRange:visible,actualGlyphRange:nil).location
-      let safe=Int32(clamping:min(owner.text.length,max(0,char)))
-      if gate.report(safe){owner.moved(safe)}
+      return Int32(clamping:min(owner.text.length,max(0,char)))
+    }
+    func userLocation(_ v:UITextView) {
+      guard !restoring, let index = gate.dragging ?? firstVisibleCharacter(in: v) else { return }
+      if gate.report(index) { owner.moved(index) }
     }
     func scrollViewWillBeginDragging(_ s:UIScrollView){if owner.autoSpeed != nil{autoClock.stop();owner.stopAuto()}}
     func scrollViewDidScroll(_ s:UIScrollView){
-      guard (s.isDragging || s.isDecelerating),let v=s as? UITextView else{return}
+      guard !restoring, (s.isDragging || s.isDecelerating), let v=s as? UITextView,
+            v.bounds.size == layoutSize, let index = firstVisibleCharacter(in: v) else { return }
+      // Cache the live offset before a fold can invalidate line fragments. Only persistence is delayed.
+      gate.dragging = index
       delivery?.cancel()
-      delivery=Task{@MainActor [weak self,weak v] in
+      delivery=Task{@MainActor [weak self] in
         try? await Task.sleep(nanoseconds:180_000_000)
-        guard !Task.isCancelled,let v else{return};self?.userLocation(v)
+        guard !Task.isCancelled, let self, let index = self.gate.dragging else { return }
+        if self.gate.report(index) { self.owner.moved(index) }
       }
     }
-    func scrollViewDidEndDragging(_ s:UIScrollView,willDecelerate d:Bool){if !d,let v=s as? UITextView{delivery?.cancel();userLocation(v)}}
+    func scrollViewDidEndDragging(_ s:UIScrollView,willDecelerate d:Bool){if !d,let v=s as? UITextView{userLocation(v)}}
     func scrollViewDidEndDecelerating(_ s:UIScrollView){if let v=s as? UITextView{userLocation(v)}}
     func scrollViewDidScrollToTop(_ s:UIScrollView){if let v=s as? UITextView{userLocation(v)}}
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith otherGestureRecognizer:UIGestureRecognizer)->Bool{true}
@@ -216,6 +265,7 @@ extension NovelScrollingText:UIViewRepresentable {
     }
     func scrollViewDidEndScrollingAnimation(_ scroll:UIScrollView){if let v=scroll as? UITextView{userLocation(v)}}
     func update(_ v:UITextView,_ next:NovelScrollingText){
+      let anchorChanged = owner.anchor != next.anchor
       owner=next
       autoClock.update(next.autoSpeed,advance:{[weak self,weak v] distance,report in
         guard let self,let v,v.window != nil,v.selectedRange.length==0,!v.isDragging else{return false}
@@ -228,16 +278,26 @@ extension NovelScrollingText:UIViewRepresentable {
       },ended:{[weak self] in self?.owner.stopAuto()})
       let changed=identity !== next.text || style != next.style
       if changed {
+        if identity !== next.text { gate = NovelScrollAnchorGate() }
+        layoutSize = .zero
         identity=next.text;style=next.style
         v.attributedText=NSAttributedString(string:next.text as String,attributes:next.style.attributes(next.ink))
         v.backgroundColor=UIColor(cgColor:next.paper)
       }
-      guard v.bounds.width>1 else{return}
-      let resized=width != v.bounds.width;width=v.bounds.width
-      guard gate.shouldSeek(next.anchor,reflow:changed || resized) else{return}
-      guard next.text.length>0 else{return}
-      let char=min(next.text.length-1,max(0,Int(next.anchor)))
+      if changed || anchorChanged { v.setNeedsLayout() }
+    }
+    // updateUIView may still see the pre-fold bounds. Wait until TextKit has its new container.
+    func restorePosition(in v: UITextView) {
+      let size = v.bounds.size
+      guard size.width > 1, size.height > 1, owner.text.length > 0 else { return }
+      let resized = layoutSize != size
+      layoutSize = size
+      guard let target = gate.seekTarget(owner.anchor, reflow: resized) else { return }
+      restoring = true
+      defer { restoring = false }
+      let char=min(owner.text.length-1,max(0,Int(target)))
       let m=v.layoutManager,rg=m.glyphRange(forCharacterRange:NSRange(location:char,length:1),actualCharacterRange:nil)
+      guard rg.length > 0 else { return }
       m.ensureLayout(forGlyphRange:rg)
       let rect=m.lineFragmentRect(forGlyphAt:rg.location,effectiveRange:nil)
       let hi=max(-v.adjustedContentInset.top,v.contentSize.height-v.bounds.height+v.adjustedContentInset.bottom)
@@ -246,14 +306,15 @@ extension NovelScrollingText:UIViewRepresentable {
     }
   }
   func makeCoordinator()->Coordinator{Coordinator(self)}
-  func makeUIView(context:Context)->UITextView {
-    let v=UITextView();v.isEditable=false;v.isSelectable=false;v.isScrollEnabled=true;v.delegate=context.coordinator;v.textContainerInset = .zero
+  func makeUIView(context:Context)->ReadingView {
+    let v=ReadingView();v.coordinator=context.coordinator;v.isEditable=false;v.isSelectable=false;v.isScrollEnabled=true;v.delegate=context.coordinator;v.textContainerInset = .zero
+    v.contentInsetAdjustmentBehavior = .never
     v.textContainer.lineFragmentPadding=0
     let tap=UITapGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.tapped(_:)));tap.cancelsTouchesInView=false;tap.delegate=context.coordinator;v.addGestureRecognizer(tap)
     v.accessibilityIdentifier="novel-native-scroll";return v
   }
-  func updateUIView(_ v:UITextView,context:Context){context.coordinator.update(v,self)}
-  static func dismantleUIView(_ v:UITextView,coordinator:Coordinator){coordinator.stop();v.delegate=nil}
+  func updateUIView(_ v:ReadingView,context:Context){context.coordinator.update(v,self)}
+  static func dismantleUIView(_ v:ReadingView,coordinator:Coordinator){coordinator.stop();v.delegate=nil;v.coordinator=nil}
 }
 #elseif os(macOS)
 extension NovelScrollingText:NSViewRepresentable {
@@ -307,13 +368,14 @@ extension NovelScrollingText:NSViewRepresentable {
       guard let v=s.documentView as? NSTextView,let lm=v.layoutManager else{return}
       let changed=identity !== next.text || style != next.style
       if changed {
+        if identity !== next.text { gate = NovelScrollAnchorGate() }
         identity=next.text;style=next.style
         v.textStorage?.setAttributedString(NSAttributedString(string:next.text as String,attributes:next.style.attributes(next.ink)))
         v.backgroundColor=NSColor(cgColor:next.paper) ?? .textBackgroundColor
       }
       let w=s.contentSize.width;guard w>1 else{return};let resized=width != w;width=w
-      guard gate.shouldSeek(next.anchor,reflow:changed || resized),next.text.length>0 else{return}
-      let rg=lm.glyphRange(forCharacterRange:NSRange(location:min(next.text.length-1,max(0,Int(next.anchor))),length:1),actualCharacterRange:nil)
+      guard let target = gate.seekTarget(next.anchor,reflow:changed || resized),next.text.length>0 else{return}
+      let rg=lm.glyphRange(forCharacterRange:NSRange(location:min(next.text.length-1,max(0,Int(target))),length:1),actualCharacterRange:nil)
       lm.ensureLayout(forGlyphRange:rg)
       let rect=lm.lineFragmentRect(forGlyphAt:rg.location,effectiveRange:nil)
       s.contentView.scroll(to:CGPoint(x:0,y:max(0,rect.minY+v.textContainerOrigin.y)))

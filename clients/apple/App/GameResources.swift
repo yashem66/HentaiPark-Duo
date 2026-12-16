@@ -210,7 +210,9 @@ import UIKit
     Section {
       if records == nil && !failed { ProgressView() }
       ForEach(visible) { row in GameDownloadRow(session:session,row:row,tr:tr) }
-      if showEmpty && records != nil && visible.isEmpty && !failed { Text(tr("没有下载任务")) }
+      if showEmpty && records != nil && visible.isEmpty && !failed {
+        Text(tr(media != nil || status != nil ? "没有匹配的记录" : "没有下载任务"))
+      }
       if failed {
         Text(tr("加载失败")); Button(tr("重试")) { retry += 1 }
       }

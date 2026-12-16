@@ -2203,6 +2203,7 @@ private struct AuthorPlayRequest: Identifiable {
   let tr: (String) -> String
   let close: () -> Void
   @State private var choice: String?
+  @State private var playOnOpen = true
   @State private var list: AuthorVideoList?
   @State private var key: ChapterKey?
   @State private var retry = 0
@@ -2214,9 +2215,9 @@ private struct AuthorPlayRequest: Identifiable {
       if let key, let list, list.items.indices.contains(list.index) {
         let i = list.index
         MovieReader(key: key, title: list.items[i].title, incognito: incognito, showBack: true, tr: tr, back: close,
-                    library: library, playlistPermission: request.permission,
-                    playlistPrevious: i > 0 ? { choose(list.items[i-1].id) } : nil,
-                    playlistNext: i+1 < list.items.count ? { choose(list.items[i+1].id) } : nil,
+                    library: library, playOnOpen: playOnOpen, playlistPermission: request.permission,
+                    playlistPrevious: i > 0 ? list.items[i-1].id : nil,
+                    playlistNext: i+1 < list.items.count ? list.items[i+1].id : nil,
                     playlistItems: list.items, choosePlaylistItem: choose).id(key)
       } else {
         VStack {
@@ -2246,7 +2247,12 @@ private struct AuthorPlayRequest: Identifiable {
       } catch { if !Task.isCancelled { self.error = siteMessage(error) } }
     }
   }
-  private func choose(_ id: String) { key = nil; choice = id; retry += 1 }
+  private func choose(_ id: String, resume: Bool) {
+    playOnOpen = resume
+    key = nil
+    choice = id
+    retry += 1
+  }
 }
 
 @MainActor private struct SiteCommentBody: View {
