@@ -304,6 +304,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private var recovering = false
   private var challengedDocument = false
   private var verificationFrameAt: DispatchTime?
+  private static let challengeWait: TimeInterval = 22
+  private static let widgetWait: TimeInterval = 10
   private var challengeRetried = false
   private var submittedGeneration: Int?
   private var submissions = 0
@@ -472,7 +474,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           (url.port ?? 443) == (origin.port ?? 443) else { complete(id, raw); return }
     if value["_needsChallenge"] as? Bool == true {
       let embedded = value["_embeddedTurnstile"] as? Bool == true
-      let cap: Double = embedded ? 10 : 22
+      let cap = embedded ? Self.widgetWait : Self.challengeWait
       let targetDeadline = min(requestDeadline - 2, .now() + cap)
       if syncSession, !recovering, !challengeRetried, let job = current,
          let input = try? JSONSerialization.jsonObject(with: Data(job.payload.utf8)) as? [String: Any],
@@ -818,9 +820,14 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         }
         if raw == "CONFIRM" || raw == "TURNSTILE" {
           guard !duringLoad else { return }
-          // Give embedded widgets the same grace period even on a full-page challenge.
-          let firstSeen = raw == "TURNSTILE" ? (turnstileSince ?? .now()) : self.verificationFrameAt
-          let waitLimit = firstSeen.map { min(self.documentDeadline, $0 + 10) } ?? self.documentDeadline
+          // A frame in a managed 403 does not turn the whole navigation into
+          // an embedded widget. Its redirect may still be pending after 10 s.
+          let embedded = raw == "TURNSTILE"
+          let firstSeen = embedded ? (turnstileSince ?? .now()) : self.verificationFrameAt
+          let managed = !embedded && self.status == 403 && self.challengedDocument &&
+            self.view.url == self.documentURL
+          let cap = managed ? Self.challengeWait : Self.widgetWait
+          let waitLimit = firstSeen.map { min(self.documentDeadline, $0 + cap) } ?? self.documentDeadline
           if DispatchTime.now() < waitLimit {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
               guard let self, self.generation == version else { return }

@@ -456,7 +456,7 @@
     {
       "key": "tikporn",
       "name": "Tik.porn",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "video",
       "category": "shortvideo",
       "file": "tikporn.js",
@@ -855,7 +855,7 @@
       "key": "literotica",
       "name": "Literotica",
       "description": "英文小说与系列故事，支持排行、搜索和完整正文分页",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "novel",
       "category": "novel",
       "file": "literotica.js",

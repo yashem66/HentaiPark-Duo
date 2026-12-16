@@ -9,7 +9,7 @@ Park.register({
     "ru": {"竖屏短视频推荐，支持连续播放和搜索": "Рекомендации вертикальных видео с непрерывным просмотром и поиском"},
     "ar": {"竖屏短视频推荐，支持连续播放和搜索": "اقتراحات مقاطع عمودية تدعم التشغيل المتواصل والبحث"},
   },
-  key: 'tikporn', name: 'Tik.porn', version: '0.0.12', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
+  key: 'tikporn', name: 'Tik.porn', version: '0.0.13', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
   color: '#FF427B', description: '竖屏短视频推荐，支持连续播放和搜索', language: 'en',
   homepage: 'https://tik.porn/', domains: ['tik.porn'],
   network: {mode: 'browser', origin: 'https://tik.porn', vpnHint: true},
@@ -24,18 +24,20 @@ Park.register({
     if (!/^[1-9]\d{0,11}$/.test(id)) throw Park.error('NOT_FOUND', '影片编号无效');
     return id;
   },
-  async page(path) {
+  async pageData(path) {
     const r = await this.http.get(this.BASE + path, {origin: this.BASE, timeout: 30000});
     if (r.status === 404) throw Park.error('NOT_FOUND', '影片不存在');
     if (!r.ok) throw Park.error('HTTP', '短视频请求失败');
-    const u = new URL(r.url || this.BASE + path);
     if (r.body.length > 4 * 1024 * 1024) throw Park.error('PARSE', '短视频数据解析失败');
     const text = Park.html.parse(r.body).querySelector('#__NEXT_DATA__')?.textContent;
     try {
-      const p = JSON.parse(text).props.pageProps;
-      if (!p || typeof p !== 'object') throw new Error();
-      return p;
+      const state = JSON.parse(text), props = state.props.pageProps;
+      if (!props || typeof props !== 'object' || Array.isArray(props)) throw new Error();
+      return {props, buildId: state.buildId};
     } catch (_) { throw Park.error('PARSE', '短视频数据解析失败'); }
+  },
+  async page(path) {
+    return (await this.pageData(path)).props;
   },
   item(v) {
     const id = String(v?.id ?? v?.video_id ?? '');
@@ -72,17 +74,38 @@ Park.register({
     const hasNext = items.length > 0;
     return {items, page, hasNext, cursor: hasNext ? this.cursor([...c.ids, ...items.map(i => i.id)], items[items.length - 1].id) : undefined};
   },
+  async searchData(buildId, params) {
+    const url = this.BASE + '/_next/data/' + buildId + '/search.json?' + params;
+    const r = await this.http.get(url, {origin: this.BASE, headers: {Accept: 'application/json'}, timeout: 10000});
+    if (!r.ok) throw Park.error('HTTP', '短视频请求失败');
+    if ((r.url && r.url !== url) || r.body.length > 4 * 1024 * 1024) throw Park.error('PARSE', '短视频数据解析失败');
+    try { return JSON.parse(r.body).pageProps; }
+    catch (_) { throw Park.error('PARSE', '短视频数据解析失败'); }
+  },
   async search(req = {}) {
     const keyword = String(req.keyword || '').trim(), page = Math.max(1, Math.floor(Number(req.page) || 1));
     if (!keyword) return {items: [], page: 1, hasNext: false};
     const query = 's=' + encodeURIComponent(keyword);
-    let result = await this.page('/?' + query + (page > 1 ? '&page=' + page : ''));
-    // 站点偶尔只返回搜索页外壳。仅在查询和页码匹配且结果均为 null 时，
-    // 用显式页码的等价地址再读一次。正常的空列表不重试。
-    const incomplete = p => p.initialQuery === keyword && Number(p.page) === page &&
-      p.initialVideoResults === null && p.initialResults === null && p.initialRelatedSearches === null;
+    const params = query + (page > 1 ? '&page=' + page : '');
+    const matches = p => p?.initialQuery === keyword && Number(p.page) === page;
+    const incomplete = p => matches(p) && p.initialVideoResults === null &&
+      p.initialResults === null && p.initialRelatedSearches === null;
+    let result = await this.page('/?' + params);
     if (incomplete(result)) {
-      result = await this.page('/?page=' + page + '&' + query);
+      const {props, buildId} = await this.pageData('/?page=' + page + '&' + query);
+      if (!matches(props)) throw Park.error('PARSE', '短视频数据解析失败');
+      result = props;
+      // 两种网页地址都只给出计数时，读取站内搜索跳转使用的当版分页数据。
+      // 首页有省略页码和显式页码两种形式。已有列表（包括空数组）时立即停止。
+      const count = props.searchTerm?.aggregations?.videosCount;
+      if (incomplete(props) && Number.isSafeInteger(count) && count > 0 &&
+          typeof buildId === 'string' && /^[A-Za-z0-9_-]{1,96}$/.test(buildId)) {
+        for (const path of page === 1 ? [params, query + '&page=1'] : [params]) {
+          result = await this.searchData(buildId, path);
+          if (!matches(result)) throw Park.error('PARSE', '短视频数据解析失败');
+          if (!incomplete(result)) break;
+        }
+      }
       if (incomplete(result)) throw Park.error('NETWORK', '短视频请求失败');
     }
     const data = result.initialVideoResults;

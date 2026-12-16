@@ -26,6 +26,24 @@
     safe(r.url || url);
     return Park.html.parse(r.body);
   }
+  // 详情与正文第一页是同一文档。只在当前插件实例内交接一次已解析的段落。
+  let firstPage;
+  function storyPage(d, url) {
+    const body = d.querySelector('[class*="_article__content_"]');
+    if (!body) return null;
+    const paragraphs = Park.html.paragraphs(body);
+    if (!paragraphs.length) return null;
+    const current = safe(url), page = Number(current.searchParams.get('page') || 1);
+    for (const link of d.querySelectorAll('nav[aria-label="Pagination"] a[href]')) {
+      let next;
+      try { next = safe(new URL(link.getAttribute('href'), url).href); }
+      catch (_) { continue; }
+      if (next.origin === current.origin && next.pathname === current.pathname &&
+          Number(next.searchParams.get('page')) === page + 1)
+        return {paragraphs, next: next.href};
+    }
+    return {paragraphs, next: null};
+  }
   function entries(d) {
     const out = [],
       seen = new Set();
@@ -165,7 +183,7 @@
     },
     key: 'literotica',
     name: 'Literotica',
-    version: '0.0.12', minAppVersion: '0.9.2',
+    version: '0.0.13', minAppVersion: '0.9.2',
     type: 'novel',
     category: 'novel',
     language: 'en',
@@ -253,6 +271,7 @@
       return {items, hasNext: false};
     },
     async detail(value) {
+      firstPage = null;
       const id = idValue(value),
         url = HOME + '/s/' + id,
         d = await doc(this, url),
@@ -261,6 +280,9 @@
           d.querySelector('a[rel="author"],a[href*="/authors/"]'),
         );
       if (!title) throw Park.error('NOT_FOUND', '小说不存在');
+      const part = storyPage(d, url);
+      if (part && part.paragraphs.reduce((n, text) => n + text.length, 0) <= 256 * 1024)
+        firstPage = {id, time: Date.now(), part};
       return {
         id,
         title,
@@ -286,37 +308,20 @@
       const id = idValue(value);
       if (chapterId && chapterId !== '_' && idValue(chapterId) !== id)
         throw Park.error('NOT_FOUND', '章节编号无效');
-      const url = HOME + '/s/' + id,
-        paragraphs = [];
-      let pageUrl = url;
+      const paragraphs = [], age = Date.now() - firstPage?.time;
+      let part = firstPage?.id === id && age >= 0 && age < 60000 ? firstPage.part : null;
+      firstPage = null;
+      let pageUrl = HOME + '/s/' + id;
       const seen = new Set();
       while (pageUrl) {
         if (seen.has(pageUrl) || seen.size >= 100)
           throw Park.error('PARSE', '小说正文分页无效');
         seen.add(pageUrl);
-        const d = await doc(this, pageUrl),
-          body = d.querySelector('[class*="_article__content_"]');
-        const part = Park.html.paragraphs(body);
-        if (!part.length) throw Park.error('PARSE', '小说正文为空或受限');
-        paragraphs.push(...part);
-        const current = +(new URL(pageUrl).searchParams.get('page') || 1),
-          pages = [
-            ...d.querySelectorAll('nav[aria-label="Pagination"] a[href]'),
-          ]
-            .map((a) => {
-              try {
-                return safe(new URL(a.getAttribute('href'), url).href);
-              } catch (_) {
-                return null;
-              }
-            })
-            .filter(
-              (u) =>
-                u &&
-                u.pathname === '/s/' + id &&
-                +(u.searchParams.get('page') || 1) === current + 1,
-            );
-        pageUrl = pages[0]?.href || null;
+        if (!part) part = storyPage(await doc(this, pageUrl), pageUrl);
+        if (!part) throw Park.error('PARSE', '小说正文为空或受限');
+        paragraphs.push(...part.paragraphs);
+        pageUrl = part.next;
+        part = null;
       }
       return { paragraphs };
     },
