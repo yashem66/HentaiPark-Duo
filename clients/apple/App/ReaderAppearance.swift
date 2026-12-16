@@ -61,7 +61,7 @@ extension ComicViewport {
 }
 
 extension View {
-    @ViewBuilder func comicControlSurface() -> some View {
+    @ViewBuilder func readerControlSurface() -> some View {
         #if os(iOS) && compiler(>=6.2)
         if #available(iOS 26, *) {
             self.glassEffect(.regular, in: Capsule())
@@ -75,6 +75,121 @@ extension View {
 }
 
 #if os(iOS)
+struct ReaderSheetPresentation: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Color(uiColor: .systemGroupedBackground))
+        } else if #available(iOS 16, *) {
+            content.presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+                .presentationDragIndicator(.visible)
+        } else { content }
+    }
+}
+
+/// The slider edits only the sheet's draft. Never save a preview on dismissal or resize.
+struct ReaderPositionSheet: View {
+    enum Unit { case page(Int), percent }
+    let unit: Unit
+    let tr: (String) -> String
+    let preview: ((Int) -> String)?
+    let apply: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: Double
+
+    init(_ unit: Unit, current: Int, tr: @escaping (String) -> String,
+         preview: ((Int) -> String)? = nil, apply: @escaping (Int) -> Void) {
+        self.unit = unit
+        self.tr = tr
+        self.preview = preview
+        self.apply = apply
+        _draft = State(initialValue: Double(current))
+    }
+
+    private var range: ClosedRange<Double> {
+        switch unit {
+        case .page(let count): return 1...Double(max(2, count))
+        case .percent: return 0...100
+        }
+    }
+
+    private var value: String {
+        switch unit {
+        case .page(let count): return "\(Int(draft)) / \(count)"
+        case .percent: return (draft / 100).formatted(.percent.precision(.fractionLength(0)))
+        }
+    }
+
+    private func adjustment(_ delta: Int) -> some View {
+        Button { draft += Double(delta) } label: {
+            Image(systemName: delta > 0 ? "plus" : "minus")
+                .font(.headline).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(.quaternary, in: Circle()).contentShape(Rectangle())
+        }
+        .buttonStyle(ParkPressStyle())
+        .accessibilityLabel(delta > 0 ? "+1" : "−1")
+        .accessibilityIdentifier(delta > 0 ? "reader-jump-next" : "reader-jump-previous")
+        .disabled(!range.contains(draft + Double(delta)))
+    }
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(spacing: ParkGap.xl) {
+                    Text(value)
+                        .font(.largeTitle.bold().monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.55)
+                        .accessibilityIdentifier("reader-jump-value")
+                    HStack(spacing: ParkGap.l) {
+                        adjustment(-1)
+                        Slider(value: $draft, in: range, step: 1)
+                            .accessibilityLabel(tr("阅读进度"))
+                            .accessibilityValue(value)
+                            .accessibilityIdentifier("reader-jump-slider")
+                        adjustment(1)
+                    }
+                    if let preview {
+                        Text(verbatim: preview(Int(draft)))
+                            .font(.body).lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                            .accessibilityIdentifier("reader-jump-excerpt")
+                    }
+                }
+                .frame(maxWidth: 480)
+                .padding(ParkGap.xl)
+            }
+            .navigationTitle(tr("阅读进度"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .cancel) { dismiss() } label: {
+                        Label(tr("取消"), systemImage: "xmark")
+                    }
+                    .labelStyle(.iconOnly)
+                    .accessibilityIdentifier("reader-jump-cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { dismiss(); apply(Int(draft)) } label: {
+                        Label(tr("跳转"), systemImage: "checkmark")
+                    }
+                    .labelStyle(.iconOnly)
+                    .parkPrimaryButton(floating: true)
+                    .accessibilityIdentifier("reader-jump-apply")
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+        .modifier(ReaderSheetPresentation())
+    }
+}
+
 /// A cancelled touch must discard the preview, even if the window changed screens mid-drag.
 @MainActor struct ComicPageSlider: UIViewRepresentable {
     let current: Int32
@@ -371,39 +486,82 @@ struct ReaderArtwork: View {
         self._draft = State(initialValue: original)
     }
 
+    private var cancel: some View {
+        Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("reader-appearance-cancel")
+    }
+
+    private var save: some View {
+        Button {
+            guard !saving else { return }
+            saving = true
+            Task {
+                defer { saving = false }
+                do { try await session.saveComicAppearance(draft, from: original); dismiss() }
+                catch { failed = true }
+            }
+        } label: {
+            if saving { ProgressView() } else { Text(tr("保存")) }
+        }
+        .keyboardShortcut(.defaultAction)
+        .accessibilityIdentifier("reader-appearance-save")
+    }
+
     var body: some View {
+        #if os(iOS)
+        NavigationView {
+            settings
+                .navigationTitle(tr("外观"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { cancel.disabled(saving) }
+                    ToolbarItem(placement: .confirmationAction) { save.parkPrimaryButton(floating: true).disabled(saving) }
+                }
+        }
+        .navigationViewStyle(.stack)
+        .interactiveDismissDisabled(saving)
+        #else
         VStack(alignment: .leading, spacing: 12) {
             Text(tr("外观")).font(.headline)
-            Form {
-                Section(header: Text(tr("阅读模式"))) {
-                    if vertical {
-                        Slider(value: $draft.gap, in: 0...100, step: 1) { Text(tr("页间距")) }
-                            .accessibilityIdentifier("reader-gap")
-                        Text(tr("页间距") + " · " + String(Int(draft.gap))).font(.caption)
-                    } else {
-                        Picker(tr("双页显示"), selection: $draft.dual) {
-                            Text(tr("关闭")).tag("off")
-                            Text(tr("横屏时")).tag("landscape")
-                            Text(tr("总是")).tag("always")
-                        }
-                        Toggle(tr("首页单独显示"), isOn: $draft.coverSingle).disabled(draft.dual == "off")
-                        Toggle(tr("拆分宽页"), isOn: $draft.splitWide)
-                        Toggle(tr("翻页动画"), isOn: $draft.animated)
+            ScrollView { settings }
+            HStack { cancel; Spacer(); save }
+        }
+        .padding().disabled(saving).interactiveDismissDisabled(saving)
+        .frame(minWidth: 480, minHeight: 340)
+        #endif
+    }
+
+    private var settings: some View {
+        Form {
+            Section(header: Text(tr("阅读模式"))) {
+                if vertical {
+                    Slider(value: $draft.gap, in: 0...100, step: 1) { Text(tr("页间距")) }
+                        .accessibilityIdentifier("reader-gap")
+                    Text(tr("页间距") + " · " + String(Int(draft.gap))).font(.caption)
+                } else {
+                    Picker(tr("双页显示"), selection: $draft.dual) {
+                        Text(tr("关闭")).tag("off")
+                        Text(tr("横屏时")).tag("landscape")
+                        Text(tr("总是")).tag("always")
                     }
-                    Toggle(tr("裁剪白边"), isOn: $draft.crop)
+                    Toggle(tr("首页单独显示"), isOn: $draft.coverSingle).disabled(draft.dual == "off")
+                    Toggle(tr("拆分宽页"), isOn: $draft.splitWide)
+                    Toggle(tr("翻页动画"), isOn: $draft.animated)
                 }
-                Section(header: Text(tr("点击翻页"))) {
-                    Toggle(tr("点击翻页"), isOn: $draft.tapEnabled)
-                        .accessibilityIdentifier("reader-tap-enabled")
-                    Picker(tr("点击区域"), selection: $draft.tapLayout) {
-                        ForEach(Array(["自动（随阅读模式）", "左右分区", "L 形", "Kindle 式", "边缘", "已关闭"].enumerated()), id: \.offset) { index, key in
-                            Text(tr(key)).tag(index)
-                        }
-                    }.accessibilityIdentifier("reader-tap-layout").disabled(!draft.tapEnabled)
-                    Toggle(tr("左右反转点击区域"), isOn: $draft.invertH).disabled(!draft.tapEnabled)
-                    Toggle(tr("上下反转点击区域"), isOn: $draft.invertV).disabled(!draft.tapEnabled)
-                }
-                Section(header: Text(tr("外观"))) {
+                Toggle(tr("裁剪白边"), isOn: $draft.crop)
+            }
+            Section(header: Text(tr("点击翻页"))) {
+                Toggle(tr("点击翻页"), isOn: $draft.tapEnabled)
+                    .accessibilityIdentifier("reader-tap-enabled")
+                Picker(tr("点击区域"), selection: $draft.tapLayout) {
+                    ForEach(Array(["自动（随阅读模式）", "左右分区", "L 形", "Kindle 式", "边缘", "已关闭"].enumerated()), id: \.offset) { index, key in
+                        Text(tr(key)).tag(index)
+                    }
+                }.accessibilityIdentifier("reader-tap-layout").disabled(!draft.tapEnabled)
+                Toggle(tr("左右反转点击区域"), isOn: $draft.invertH).disabled(!draft.tapEnabled)
+                Toggle(tr("上下反转点击区域"), isOn: $draft.invertV).disabled(!draft.tapEnabled)
+            }
+            Section(header: Text(tr("外观"))) {
                 #if os(iOS)
                 Picker(tr("屏幕方向"), selection: $draft.orientation) {
                     Text(tr("跟随系统")).tag("auto")
@@ -431,36 +589,15 @@ struct ReaderArtwork: View {
                 Toggle(tr("灰度"), isOn: $draft.gray)
                 Toggle(tr("反色"), isOn: $draft.inverted)
                 Button(tr("重置滤镜")) { draft.resetFilters() }
-                }
-            }.modifier(ReaderFormScrolling())
-            if failed { Text(tr("保存失败，请重试")) }
-            HStack {
-                Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button(tr("保存")) {
-                    saving = true
-                    Task {
-                        defer { saving = false }
-                        do { try await session.saveComicAppearance(draft, from: original); dismiss() }
-                        catch { failed = true }
-                    }
-                }.keyboardShortcut(.defaultAction)
             }
         }
-        .padding().disabled(saving).interactiveDismissDisabled(saving)
-        #if os(macOS)
-        .frame(minWidth: 480, minHeight: 340)
-        #endif
-    }
-}
-
-private struct ReaderFormScrolling: ViewModifier {
-    func body(content: Content) -> some View {
-        #if os(macOS)
-        ScrollView { content }
-        #else
-        content
-        #endif
+        .disabled(saving)
+        .safeAreaInset(edge: .bottom) {
+            if failed {
+                Label(tr("保存失败，请重试"), systemImage: "exclamationmark.circle")
+                    .padding().frame(maxWidth: .infinity).background(.regularMaterial)
+            }
+        }
     }
 }
 

@@ -1507,6 +1507,7 @@ private enum PrivateComicMode {
     @StateObject private var display = ReaderDisplayActivity()
     #if os(iOS)
     @State private var orientationDenied = false
+    @State private var choosingPage = false
     #endif
     @Environment(\.scenePhase) private var phase
     @Environment(\.privacyObscured) private var obscured
@@ -1594,8 +1595,29 @@ private enum PrivateComicMode {
 
     private var pageNumber: some View {
         Text("\(Int(sliderPage?.rounded() ?? Double(current)) + 1) / \(count)")
-            .font(.subheadline).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            .font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             .accessibilityIdentifier("reader-page-counter")
+    }
+
+    @ViewBuilder private var pageControl: some View {
+        #if os(iOS)
+        if count > 1 && !failed {
+            Button { choosingPage = true } label: {
+                HStack(spacing: ParkGap.xs) {
+                    pageNumber
+                    Image(systemName: "chevron.down").font(.caption2.bold()).accessibilityHidden(true)
+                }
+                .padding(.leading, 14).padding(.trailing, ParkGap.s)
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(ParkPressStyle())
+            .accessibilityHint(tr("阅读进度"))
+            .accessibilityIdentifier("reader-page-counter")
+            .disabled(busy || sliderPage != nil)
+        } else if count > 0 { pageNumber.padding(.leading, 14) }
+        #else
+        if count > 0 { pageNumber.padding(.leading, 14) }
+        #endif
     }
 
     private var header: some View {
@@ -1609,12 +1631,12 @@ private enum PrivateComicMode {
                 }
                 Text(work.title).font(.headline).lineLimit(1).padding(.trailing, 16)
                     .padding(.leading, showBack ? 0 : 16)
-            }.frame(minHeight: 46).comicControlSurface()
+            }.frame(minHeight: 46).readerControlSurface()
             Spacer(minLength: 0)
             HStack(spacing: 0) {
-                if count > 0 { pageNumber.padding(.leading, 14) }
+                pageControl
                 modeMenu
-            }.frame(minHeight: 46).comicControlSurface().layoutPriority(1)
+            }.frame(minHeight: 46).readerControlSurface().layoutPriority(1)
         }
         .padding(.horizontal, 12)
     }
@@ -1667,7 +1689,7 @@ private enum PrivateComicMode {
         }
         .environment(\.layoutDirection, readingSettings?.effective == .rightToLeft ? .rightToLeft : .leftToRight)
         .padding(.horizontal, 5).padding(.vertical, 2)
-        .comicControlSurface()
+        .readerControlSurface()
     }
 
     @ViewBuilder private func controls(in layout: ComicViewport) -> some View {
@@ -1675,11 +1697,11 @@ private enum PrivateComicMode {
             if controlsVisible { header.transition(.opacity) }
             if modeError {
                 Button(tr("保存失败，请重试")) { modeError = false; settingsRevision += 1 }
-                    .padding(10).comicControlSurface()
+                    .padding(10).readerControlSurface()
             }
             #if os(iOS)
             if controlsVisible && orientationDenied {
-                Text(tr("当前窗口的方向由系统管理")).font(.caption).padding(8).comicControlSurface()
+                Text(tr("当前窗口的方向由系统管理")).font(.caption).padding(8).readerControlSurface()
             }
             #endif
             Spacer(minLength: 0)
@@ -1789,11 +1811,17 @@ private enum PrivateComicMode {
         .task(id: visibleRead?.token) { await saveVisiblePage() }
         #if os(iOS)
         .background {
-            if phase == .active, !obscured, originalSelection == nil, !showAppearance, zoomAnchor == nil {
+            if phase == .active, !obscured, originalSelection == nil, !showAppearance, !choosingPage, zoomAnchor == nil {
                 ReaderHardwareKeys(rtl: readingSettings?.effective == .rightToLeft,
                                    vertical: readingSettings?.effective == .vertical,
                                    showsPageButtons: controlsVisible,
                                    canAdvance: { !busy && canAdvance($0) }, advance: { advance($0) })
+            }
+        }
+        .sheet(isPresented: $choosingPage) {
+            ReaderPositionSheet(.page(Int(count)), current: Int(current) + 1, tr: tr) { number in
+                let target = Int32(number - 1)
+                if !busy, !obscured, target != current { turn(target) }
             }
         }
         .background(ReaderSceneOrientation(preference: obscured ? "auto" : orientationBeforeAppearance ?? appearance?.orientation ?? "auto") { orientationDenied = $0 })
@@ -1841,6 +1869,9 @@ private enum PrivateComicMode {
          .onChange(of: obscured) { hidden in
              if hidden {
                  showAppearance = false
+                 #if os(iOS)
+                 choosingPage = false
+                 #endif
                  originalSelection = nil
                  stopPrefetch()
              } else { recheckVisiblePage() }
