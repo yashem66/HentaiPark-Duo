@@ -9,7 +9,7 @@ Park.register({
     "ru": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Сообщество видео для взрослых с рекомендациями, поиском и оригинальным качеством"},
     "ar": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "مجتمع فيديوهات للبالغين مع توصيات وبحث وتشغيل بالجودة الأصلية"},
   },
-  key: 'porn91', name: '91视频', version: '0.0.16', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
+  key: 'porn91', name: '91视频', version: '0.0.17', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
   description: '成人视频社区，支持推荐、搜索和原画播放', homepage: 'https://91porn.com', domains: ['91porn.com'], language: 'zh',
   network: {mode: 'auto', vpnHint: true}, imageHeaders: {Referer: 'https://91porn.com/'},
   media: {mode: 'native', scope: 'session', origin: 'https://91porn.com'},
@@ -160,11 +160,19 @@ Park.register({
       tags: [], related: this.cards(doc).filter(i => i.id !== id)};
   },
   async videos(id) {
-    const referer = this.BASE + '/view_video.php?viewkey=' + this.validId(id), {html} = await this.getPage(referer);
+    const referer = this.BASE + '/view_video.php?viewkey=' + this.validId(id), {html, doc} = await this.getPage(referer);
     const block = /document\.write\(\s*strencode2\(\s*["']((?:%[0-9a-f]{2})+)["']\s*\)\s*\)/i.exec(html);
+    // 原站会用中英文登录提示替换新片播放器。只检查该位置，不按发布日期推断权限。
+    if (!block && [...doc.querySelectorAll('#videodetails > b')].some(node => {
+      const notice = Park.html.text(node);
+      return /^最新视频仅限登录用户观看/.test(notice.replace(/\s+/g, '')) ||
+        /^new videos are for logged[- ]in members only\b/i.test(notice);
+    })) {
+      throw Park.error('LOGIN_REQUIRED', '需要登录', {url: referer});
+    }
     if (!block || block[1].length > 16384) throw Park.error('UNSUPPORTED', '此影片没有可用的 MP4 清晰度');
-    const doc = Park.html.parse(block[1].replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))));
-    const url = this.mediaUrl(doc.querySelector('source[src]')?.getAttribute('src'));
+    const media = Park.html.parse(block[1].replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))));
+    const url = this.mediaUrl(media.querySelector('source[src]')?.getAttribute('src'));
     if (!url) throw Park.error('UNSUPPORTED', '此影片没有可用的 MP4 清晰度');
     return [{quality: 0, label: '原画', url, preferred: true, headers: {Referer: referer}}];
   },

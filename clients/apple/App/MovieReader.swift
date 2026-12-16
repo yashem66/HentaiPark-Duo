@@ -105,6 +105,12 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   private var pending: Task<Bool, Never>?
   private var draining: Task<Void, Never>?
 
+  private func playbackMessage(_ error: Error) -> String {
+    // 部分站点只限制当前作品，仍可浏览和播放其他内容。
+    if case SourceFailure.LoginRequired = error { return "需要登录" }
+    return siteMessage(error)
+  }
+
   func load(key: ChapterKey, title: String, incognito: Bool, library: SourceLibrary?, bundle: ChapterKey?,
             recording: RecordingVolume?, line: Line?, playlistPermission: AuthorPlaylistPermission?, initialOffsetMS:Int64?=nil)
     async
@@ -230,7 +236,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
       do { try acquired?.checkStream() } catch { reason = error }
       acquired?.revoke()
       if identity == generation && !Task.isCancelled, let failure = reason as? SourceFailure {
-        failureMessage = siteMessage(failure)
+        failureMessage = playbackMessage(failure)
       }
       if let failure = error as? PlaybackPageError, identity == generation, !Task.isCancelled {
         confirmation = failure.page
@@ -328,7 +334,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     var confirmationSource: String?
     do { try route?.checkStream() }
     catch {
-      failureMessage = siteMessage(error)
+      failureMessage = playbackMessage(error)
       if case SourceFailure.ConfirmationRequired = error { confirmationSource = key?.source }
     }
     failed = true
