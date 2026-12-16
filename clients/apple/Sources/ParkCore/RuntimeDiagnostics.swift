@@ -29,7 +29,7 @@ enum AppleReadOutcome: String, Sendable {
         case SourceFailure.Dns: self = .dns
         case SourceFailure.Limit: self = .limit
         case SourceFailure.Timeout, SourceFailure.ReceiveTimeout: self = .timeout
-        case SourceFailure.FirewallBlocked, SourceFailure.AccessDenied: self = .blocked
+        case SourceFailure.FirewallBlocked, SourceFailure.AccessDenied, SourceFailure.RateLimited: self = .blocked
         case SourceFailure.Parse, SiteReadError.malformed: self = .parse
         case SourceFailure.Storage: self = .storage
         case SourceFailure.Configuration: self = .configuration

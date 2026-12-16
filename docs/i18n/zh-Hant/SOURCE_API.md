@@ -209,7 +209,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 
 ### 網路
 
-- `network.mode: 'auto'`（預設）：先使用原生 HTTP；HTTPS 同源 GET / HEAD 且無請求體的請求遇到 Cloudflare、HTTP 403、429 或可恢復的連線錯誤時，自動重試一次瀏覽器請求。DNS、TLS、逾時、回應串流及一般 5xx 不啟動瀏覽器，避免增加延遲。目標必須屬於外掛宣告的網域，瀏覽器回退仍受同源與重新導向限制。
+- `network.mode: 'auto'`（預設）：先使用原生 HTTP；HTTPS 同源 GET / HEAD 且無請求體的請求遇到 Cloudflare、HTTP 403、429 或可恢復的連線錯誤時，自動重試一次瀏覽器請求。DNS、TLS、逾時、回應串流及一般 5xx 不啟動瀏覽器，避免增加延遲。目標必須屬於外掛宣告的網域，瀏覽器回退仍受同源與重新導向限制。若 HTTP 429 回應含非空的 `Retry-After`，直接將回應交給外掛，略過瀏覽器重試。
 - `network.mode: 'native'`: 強制使用原生 HTTP、持久化 Cookie 和使用者代理。偵測到 Cloudflare 時回傳 `CLOUDFLARE`，可在應用程式內重試；錯誤附有站內驗證位址時，可選擇「去確認」開啟頁面。
 
   文件可在宣告範圍內進行同協定、同連接埠導覽。未指定請求 `origin` 時，使用目標站點 URL 的 origin。回應保留最終 `url`。

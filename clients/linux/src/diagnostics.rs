@@ -288,7 +288,7 @@ pub fn record(error: &SourceFailure) {
     let code = match error {
         Connection | Dns | Network => "NETWORK",
         ReceiveTimeout | Timeout => "TIMEOUT",
-        FirewallBlocked | AccessDenied => "BLOCKED",
+        FirewallBlocked | AccessDenied | RateLimited => "BLOCKED",
         Cancelled => "CANCELLED",
         Unsupported => "UNSUPPORTED",
         LoginRequired => "LOGIN_REQUIRED",

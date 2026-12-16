@@ -5,6 +5,26 @@ const ehUrl = (value, base = 'https://e-hentai.org/', image = false) => {
   try { const url = new URL(value, base); return !url.username && !url.password && url.protocol === 'https:' && (!url.port || url.port === '443') && (/(^|\.)e-hentai\.org$/i.test(url.hostname) || (image && /(^|\.)ehgt\.org$/i.test(url.hostname))) ? url.href : ''; } catch (_) { return ''; }
 };
 
+// E-Hentai can return a temporary ban in a short HTTP 200 document.
+// Retain only the deadline in this plugin instance, never the notice or IP.
+function retryAt(response) {
+  const body = String(response.body || '');
+  const banned = body.length < 4096 && (/Your IP address has been temporarily banned/i.test(body) ||
+    (/\btemporarily banned\b/i.test(body) && /\bexcessive\b/i.test(body)));
+  if (!banned && response.status !== 429) return 0;
+  const now = Date.now();
+  const header = String(response.headers?.['retry-after'] || '').trim();
+  const delay = /^\d+$/.test(header) ? Number(header) : (Date.parse(header) - now) / 1000;
+  let seconds = 0;
+  if (banned) {
+    const units = {day: 86400, hour: 3600, minute: 60, second: 1};
+    for (const [, n, unit] of body.matchAll(/\b(\d+)\s+(day|hour|minute|second)s?\b/gi)) {
+      seconds += Number(n) * units[unit.toLowerCase()];
+    }
+  }
+  return now + 1000 * Math.min(86400, Math.max(seconds, delay > 0 ? delay : 0) || 60);
+}
+
 Park.register({
   i18n: {
     "zh-Hant": {
@@ -29,16 +49,17 @@ Park.register({
       "成人画廊图片反搜；返回匹配画廊与原站标签": "بحث عكسي في معارض البالغين مع المعارض المطابقة والوسوم الأصلية"
     }
   },
-  key: 'ehentai_reverse', name: 'E-Hentai', version: '0.0.6', minAppVersion: '0.9.2', apiVersion: 2,
+  key: 'ehentai_reverse', name: 'E-Hentai', version: '0.0.7', minAppVersion: '0.9.2', apiVersion: 2,
   type: 'comic', category: 'other', reverseSearchCategory: 'gallery',
   homepage: 'https://e-hentai.org/',
   description: '成人画廊图片反搜；返回匹配画廊与原站标签',
   domains: ['e-hentai.org'], network: { vpnHint: true },
   checkResponse(response) {
-    const body = String(response.body || '');
-    if (/Your IP address has been temporarily banned/i.test(body) ||
-        (body.length < 1024 && /\btemporarily banned\b/i.test(body) && /\bexcessive\b/i.test(body))) {
-      throw Park.error('BLOCKED', '请求过于频繁，请稍后重试');
+    const until = retryAt(response);
+    const tooSoon = /Please wait a bit longer between each file search/i.test(response.body);
+    if (until || tooSoon) {
+      this._retryAt = until || Date.now() + 4500;
+      throw Park.error('BLOCKED', '请求过于频繁，请稍后重试', {status: response.status});
     }
     this.http.ensureOk(response);
   },
@@ -64,6 +85,7 @@ Park.register({
     return results;
   },
   async reverseSearch(image) {
+    if (this._retryAt > Date.now()) throw Park.error('BLOCKED', '请求过于频繁，请稍后重试');
     if (this._searching) throw Park.error('CONFIG', '反搜请求仍在处理中，请稍后重试');
     this._searching = true;
     try {
@@ -76,7 +98,7 @@ Park.register({
       this._searching = false;
     }
   },
-  async searchImage(image, retried = false) {
+  async searchImage(image) {
     const response = await this.http.post('https://upld.e-hentai.org/image_lookup.php', {
       multipart: { fields: { f_sfile: 'File Search', fs_similar: 'on' }, file: { name: 'sfile', filename: 'image.png', mimeType: image.mimeType, base64: image.base64 } },
       timeout: 90000, followRedirects: false,
@@ -93,13 +115,6 @@ Park.register({
       return this.parseResults(result.body);
     }
     this.checkResponse(response);
-    if (/Please wait a bit longer between each file search/i.test(response.body)) {
-      if (!retried) {
-        await new Promise(resolve => setTimeout(resolve, 4500));
-        return this.searchImage(image, true);
-      }
-      throw Park.error('HTTP', '请求过于频繁，请稍后重试', {status: 429});
-    }
     return this.parseResults(response.body);
   },
 });

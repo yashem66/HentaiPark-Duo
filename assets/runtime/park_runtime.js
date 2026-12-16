@@ -225,6 +225,8 @@
 
     function shouldBrowserFallback(response, request) {
       const status = Number(response?.status);
+      // Respect an explicit cooldown before attempting another transport.
+      if (status === 429 && String(response.headers?.['retry-after'] ?? '').trim()) return false;
       // 403/429 can be request-layer challenges or rate limits that a real
       // browser session may clear. Ordinary 5xx responses are origin-side
       // failures; opening a browser cannot repair them and only adds latency.

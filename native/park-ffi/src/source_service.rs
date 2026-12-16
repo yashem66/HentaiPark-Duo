@@ -91,6 +91,8 @@ pub enum SourceFailure {
     Limit,
     #[error("access_denied")]
     AccessDenied,
+    #[error("rate_limited")]
+    RateLimited,
 }
 type Result<T> = std::result::Result<T, SourceFailure>;
 

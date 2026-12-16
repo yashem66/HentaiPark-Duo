@@ -984,6 +984,7 @@
   "站点接口已变化，请稍后重试": "La API del sitio cambió; inténtalo más tarde",
   "订阅目标无效": "Destino de suscripción no válido",
   "该媒体暂不支持，请在原站打开": "Medio aún no compatible; ábrelo en el sitio original",
+  "请求过于频繁，请稍后重试": "Demasiadas solicitudes. Inténtalo más tarde",
   "访问受限，请在原站检查权限": "Acceso restringido; revisa los permisos en el sitio",
   "分页参数无效": "Parámetros de paginación no válidos",
   "亮度跟随系统": "Usar brillo del sistema",

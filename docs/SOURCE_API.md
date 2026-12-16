@@ -257,7 +257,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 
 ### 网络
 
-- `network.mode: 'auto'`（默认）：先使用原生 HTTP；HTTPS 同源 GET / HEAD 且无请求体的请求遇到 Cloudflare、HTTP 403、429 或可恢复的连接错误时，自动重试一次浏览器请求。DNS、TLS、超时、响应流和普通 5xx 不触发浏览器回退，避免把不可恢复的故障放大为额外等待。目标必须属于源声明的域名，浏览器回退仍受同源和重定向限制。
+- `network.mode: 'auto'`（默认）：先使用原生 HTTP；HTTPS 同源 GET / HEAD 且无请求体的请求遇到 Cloudflare、HTTP 403、429 或可恢复的连接错误时，自动重试一次浏览器请求。DNS、TLS、超时、响应流和普通 5xx 不触发浏览器回退，避免把不可恢复的故障放大为额外等待。目标必须属于源声明的域名，浏览器回退仍受同源和重定向限制。若 HTTP 429 响应含非空的 `Retry-After`，直接将响应交给插件，跳过浏览器重试。
 - `network.mode: 'native'`: 强制使用原生 HTTP、持久化 Cookie 和用户代理。检测到 Cloudflare 时返回 `CLOUDFLARE`，应用内提供重试；错误带有站内验证地址时，可通过“去确认”打开页面。
 
   文档可在声明范围内进行同协议、同端口导航。未显式传入请求 `origin` 时，共享运行时使用目标站点 URL 的 origin。响应 `url` 保留最终地址。

@@ -10,6 +10,7 @@ func siteMessage(_ error: Error) -> String {
   case VisitResult.reviewed: return "请核对原站操作结果"
   case SourceFailure.FirewallBlocked: return "站点拒绝了当前网络的访问，请更换网络或代理后重试"
   case SourceFailure.AccessDenied: return "访问受限，请在原站检查权限"
+  case SourceFailure.RateLimited: return "请求过于频繁，请稍后重试"
   case SourceFailure.Timeout, SourceFailure.ReceiveTimeout: return "请求超时"
   case SourceFailure.Network, SourceFailure.Connection: return "网络连接失败"
   case SourceFailure.Dns: return "无法解析站点域名"
@@ -256,6 +257,9 @@ extension View {
             }
           }.disabled(!ready || failed || committing)
         } else {
+          if window.canResume {
+            Text(tr("请在站点页面中完成确认后继续")).multilineTextAlignment(.center)
+          }
           Button(tr("打开原站")) { opened = true }
         }
       }

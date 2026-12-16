@@ -78,6 +78,7 @@ fn source_error(error: SourceFailure) -> &'static str {
     match error {
         SourceFailure::LoginRequired => "需要登录",
         SourceFailure::ConfirmationRequired | SourceFailure::FirewallBlocked => "站点验证暂未完成",
+        SourceFailure::RateLimited => "请求过于频繁，请稍后重试",
         SourceFailure::AccessDenied => "访问受限，请在原站检查权限",
         SourceFailure::Network | SourceFailure::Dns | SourceFailure::Connection => "网络连接失败",
         SourceFailure::ReceiveTimeout | SourceFailure::Timeout => "请求超时",

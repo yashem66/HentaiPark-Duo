@@ -303,6 +303,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private var documentURL: URL?
   private var recovering = false
   private var challengedDocument = false
+  private var verificationFrameAt: DispatchTime?
   private var challengeRetried = false
   private var submittedGeneration: Int?
   private var submissions = 0
@@ -655,7 +656,14 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     guard !closed else { decisionHandler(.cancel); return }
     // Recheck the final frame URL after redirects without replacing the main document's status.
     if !response.isForMainFrame {
-      decisionHandler(Self.allowedSubframe(response.response.url) ? .allow : .cancel)
+      // A managed challenge may embed its widget in a closed shadow tree.
+      // Only count a successfully loaded, permitted verification frame.
+      let permitted = Self.allowedSubframe(response.response.url)
+      if permitted, challengedDocument, status == 403, verificationFrameAt == nil,
+         let http = response.response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+        verificationFrameAt = .now()
+      }
+      decisionHandler(permitted ? .allow : .cancel)
       return
     }
     guard allowed(response.response.url) else {
@@ -683,6 +691,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     activeNavigation = navigation
     generation += 1
+    verificationFrameAt = nil
     ready = false
     status = 200
     if let job = current { complete(job.id, #"{"error":"CONNECTION"}"#) }
@@ -809,8 +818,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         }
         if raw == "CONFIRM" || raw == "TURNSTILE" {
           guard !duringLoad else { return }
-          let firstSeen = raw == "TURNSTILE" ? (turnstileSince ?? .now()) : turnstileSince
-          let waitLimit = raw == "TURNSTILE" ? min(self.documentDeadline, (firstSeen ?? .now()) + 10) : self.documentDeadline
+          // Give embedded widgets the same grace period even on a full-page challenge.
+          let firstSeen = raw == "TURNSTILE" ? (turnstileSince ?? .now()) : self.verificationFrameAt
+          let waitLimit = firstSeen.map { min(self.documentDeadline, $0 + 10) } ?? self.documentDeadline
           if DispatchTime.now() < waitLimit {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
               guard let self, self.generation == version else { return }

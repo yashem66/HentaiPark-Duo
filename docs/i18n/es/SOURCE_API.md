@@ -220,7 +220,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 
 ### Red
 
-- `network.mode: 'auto'` (por defecto): primero usa HTTP nativo. En solicitudes GET/HEAD HTTPS del mismo origen sin cuerpo, los desafíos de Cloudflare, HTTP 403, 429 o errores de conexión recuperables activan un único reintento en el navegador. DNS, TLS, tiempos de espera, errores de flujo de respuesta y respuestas 5xx normales no activan el navegador para evitar latencia adicional. El destino debe estar dentro de los dominios declarados por la fuente y se mantienen las restricciones de mismo origen y redirección.
+- `network.mode: 'auto'` (por defecto): primero usa HTTP nativo. En solicitudes GET/HEAD HTTPS del mismo origen sin cuerpo, los desafíos de Cloudflare, HTTP 403, 429 o errores de conexión recuperables activan un único reintento en el navegador. DNS, TLS, tiempos de espera, errores de flujo de respuesta y respuestas 5xx normales no activan el navegador para evitar latencia adicional. El destino debe estar dentro de los dominios declarados por la fuente y se mantienen las restricciones de mismo origen y redirección. Si la respuesta HTTP 429 incluye una cabecera `Retry-After` con un valor, se entrega al complemento sin reintentar en el navegador.
 - `network.mode: 'native'`: Fuerza HTTP nativo con cookies persistentes y el proxy configurado. Una comprobación de Cloudflare devuelve `CLOUDFLARE` para reintentar en la app; si el error incluye una URL de verificación del sitio, el usuario puede abrir su página de confirmación.
 
   Los documentos navegan entre dominios declarados con el mismo protocolo y puerto. Si no se indica, el `origin` de la petición se obtiene de la URL del sitio de destino. La respuesta conserva la `url` final.

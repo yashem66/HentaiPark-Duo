@@ -9,6 +9,26 @@
  * - All requests are rate limited to avoid temporary IP bans.
  */
 (function () {
+// E-Hentai can return a temporary ban in a short HTTP 200 document.
+// Retain only the deadline in this plugin instance, never the notice or IP.
+function retryAt(response) {
+  const body = String(response.body || '');
+  const banned = body.length < 4096 && (/Your IP address has been temporarily banned/i.test(body) ||
+    (/\btemporarily banned\b/i.test(body) && /\bexcessive\b/i.test(body)));
+  if (!banned && response.status !== 429) return 0;
+  const now = Date.now();
+  const header = String(response.headers?.['retry-after'] || '').trim();
+  const delay = /^\d+$/.test(header) ? Number(header) : (Date.parse(header) - now) / 1000;
+  let seconds = 0;
+  if (banned) {
+    const units = {day: 86400, hour: 3600, minute: 60, second: 1};
+    for (const [, n, unit] of body.matchAll(/\b(\d+)\s+(day|hour|minute|second)s?\b/gi)) {
+      seconds += Number(n) * units[unit.toLowerCase()];
+    }
+  }
+  return now + 1000 * Math.min(86400, Math.max(seconds, delay > 0 ? delay : 0) || 60);
+}
+
 const browseFilters = [
     {
       key: 'categories',
@@ -90,7 +110,7 @@ Park.register({
   },
   key: 'ehentai',
   name: 'E-Hentai',
-  version: '0.0.25', minAppVersion: '0.13.6',
+  version: '0.0.26', minAppVersion: '0.13.6',
   type: 'comic',
   category: 'doujin',
   color: '#9C2A2A',
@@ -226,8 +246,7 @@ Park.register({
         fields[input.getAttribute('name')] = input.tagName.toLowerCase() === 'textarea' ? input.textContent : input.getAttribute('value') || '';
       }
       fields.favcat = category;
-      await this.wait();
-      const response = await this.http.post(action.href, {form: fields, headers: {Referer: url.href}});
+      const response = await this.send(action.href, {method: 'POST', form: fields, headers: {Referer: url.href}});
       if (!response.ok) throw Park.error('AUTH', '原站操作未成功，请重试');
       html = await this.page(`${this.base}/g/${gid}/${token}/`);
       if (states().find(state => state.type === 'favorite')?.value !== req.value) throw Park.error('AUTH', '原站操作未成功，请重试');
@@ -242,10 +261,10 @@ Park.register({
     if (typeof value !== 'number' || value < 0.5 || value > 5 || !Number.isInteger(value * 2)) {
       throw Park.error('CONFIG', '原站互动数据无效');
     }
-    await this.wait();
-    const res = await this.http.json(this.apiUrl, {method: 'POST', json: {
+    const response = await this.send(this.apiUrl, {method: 'POST', json: {
       method: 'rategallery', apiuid: Number(uid[1]), apikey: key[1], gid, token, rating: value * 2,
     }});
+    const res = this.http.ensureOk(response).json();
     if (res.login !== undefined) throw Park.error('LOGIN_REQUIRED', '请先登录');
     if (res.error || typeof res.rating_usr !== 'number' || res.rating_usr !== value) {
       throw Park.error('AUTH', '原站操作未成功，请重试');
@@ -273,6 +292,7 @@ Park.register({
       for (const host of ['https://e-hentai.org', 'https://exhentai.org', 'https://forums.e-hentai.org']) {
         await this.cookies.set(host, cookies);
       }
+      this.init();
       this.store.set('account', { id: cookies.ipb_member_id, igneous: !!cookies.igneous });
       return { name: `会员 ${cookies.ipb_member_id}` };
     },
@@ -280,6 +300,7 @@ Park.register({
       for (const host of ['https://e-hentai.org', 'https://exhentai.org', 'https://forums.e-hentai.org']) {
         await this.cookies.clear(host);
       }
+      this.init();
       this.store.set('account', null);
     },
     async status() {
@@ -348,6 +369,8 @@ Park.register({
 
   init() {
     this.wait = Park.utils.rateLimiter(Number(this.config.interval) || 400);
+    this.metadata = Park.utils.lruMap(100);
+    this.cooldowns ??= new Map();
     this.galleries = Park.utils.lruMap(30); // origin/gid/token → thumbnail state
     this.showkeys = Park.utils.lruMap(30);
     this.showkeyRequests = new Map();
@@ -366,13 +389,21 @@ Park.register({
     return this.config.site === 'exhentai' ? 'https://exhentai.org/api.php' : 'https://api.e-hentai.org/api.php';
   },
 
+  async send(url, options) {
+    const site = new URL(url).hostname === 'exhentai.org' ? 'exhentai' : 'ehentai';
+    await this.wait();
+    if (this.cooldowns.get(site) > Date.now()) throw Park.error('BLOCKED', '请求过于频繁，请稍后重试');
+    const response = await this.http.request({url, ...options});
+    const until = retryAt(response);
+    if (until) {
+      this.cooldowns.set(site, until);
+      throw Park.error('BLOCKED', '请求过于频繁，请稍后重试', {status: response.status});
+    }
+    return response;
+  },
+
   checkResponse(res) {
     const body = String(res.body || '');
-    // Both listing and API endpoints can return a short ban notice with HTTP 200.
-    if (/Your IP address has been temporarily banned/i.test(body) ||
-        (body.length < 1024 && /\btemporarily banned\b/i.test(body) && /\bexcessive\b/i.test(body))) {
-      throw Park.error('BLOCKED', 'IP 被 E-Hentai 临时封禁，请稍后再试或更换网络');
-    }
     if (res.status === 404 || /Key missing, or incorrect key provided|This gallery has been removed/.test(body)) {
       throw Park.error('NOT_FOUND', '画廊不存在或已被删除');
     }
@@ -384,8 +415,7 @@ Park.register({
   },
 
   async page(url, params, headers) {
-    await this.wait();
-    return this.checkResponse(await this.http.get(url, { params, headers }));
+    return this.checkResponse(await this.send(url, { params, headers }));
   },
 
   async ensureNoWarning(base = this.base) {
@@ -418,15 +448,19 @@ Park.register({
   async gdata(pairs, base = this.base) {
     const out = [];
     for (let i = 0; i < pairs.length; i += 25) {
-      await this.wait();
-      const res = await this.http.post(base === 'https://exhentai.org' ? base + '/api.php' : 'https://api.e-hentai.org/api.php', {
+      const res = await this.send(base === 'https://exhentai.org' ? base + '/api.php' : 'https://api.e-hentai.org/api.php', {
         method: 'POST',
         readOnly: true,
         json: { method: 'gdata', gidlist: pairs.slice(i, i + 25), namespace: 1 },
       });
       this.checkResponse(res);
       const data = res.json();
-      for (const meta of data.gmetadata || []) if (!meta.error) out.push(meta);
+      if (!Array.isArray(data?.gmetadata)) throw Park.error('PARSE', '媒体数据无效');
+      for (const meta of data.gmetadata) {
+        if (meta.error) continue;
+        out.push(meta);
+        this.metadata.set(`${base}/${meta.gid}/${meta.token}`, {meta, expires: Date.now() + 60000});
+      }
     }
     const order = new Map(pairs.map(([gid], i) => [gid, i]));
     return out.sort((a, b) => order.get(a.gid) - order.get(b.gid));
@@ -543,8 +577,8 @@ Park.register({
     const local = dictionary.map(t => ({appendable: true, keyword: keyword.slice(0, start) + (negative ? '-' : '') + (t.namespace ? t.namespace + ':' : '') + '"' + t.name + '"$', label: (t.namespace ? t.namespace + ':' : '') + t.name, subtitle: t.translation || ''}));
     // 原站联想不检索本地译名；本地命中无需等待网络或登录验证。
     if (local.length) return local;
-    await this.wait();
-    const response = await this.http.post(this.apiUrl, {
+    const response = await this.send(this.apiUrl, {
+      method: 'POST',
       readOnly: true,
       json: { method: 'tagsuggest', text },
     });
@@ -726,9 +760,12 @@ Park.register({
 
   async detail(id) {
     const [gid, token, base] = this.splitId(id);
-    const [metas, state] = await Promise.all([this.gdata([[gid, token]], base), this.galleryPage(gid, token, 0, base)]);
-    const meta = metas[0];
+    // Reuse the listing's metadata briefly. A blocked or missing gallery
+    // must not start another request in parallel.
+    const cached = this.metadata.get(`${base}/${gid}/${token}`);
+    const meta = cached?.expires > Date.now() ? cached.meta : (await this.gdata([[gid, token]], base))[0];
     if (!meta) throw Park.error('NOT_FOUND', '画廊不存在或已被删除');
+    const state = await this.galleryPage(gid, token, 0, base);
     const item = this.toItem(meta);
     const groups = this.tagGroups(meta.tags);
     const known = new Set(this.NAMESPACES.map(([ns]) => ns));
@@ -831,11 +868,10 @@ Park.register({
     if (req.retry > 0 && this.nls.get(nlKey)) {
       result = this.parseSinglePage(await this.page(link, { nl: this.nls.get(nlKey) }, pageHeaders));
     } else if (!result && showkey) {
-      await this.wait();
       const imgkey = /\/s\/([0-9a-f]{10})\//.exec(link)[1];
       const previous = index > 0 ? await this.pageLink(gid, token, index - 1, base) : link;
-      const res = await this.http.post(base === 'https://exhentai.org' ? base + '/api.php' : 'https://api.e-hentai.org/api.php', {
-        readOnly: true,
+      const res = await this.send(base === 'https://exhentai.org' ? base + '/api.php' : 'https://api.e-hentai.org/api.php', {
+        method: 'POST', readOnly: true,
         json: { method: 'showpage', gid, page: index + 1, imgkey, showkey },
         headers: { Origin: base, Referer: previous },
       });

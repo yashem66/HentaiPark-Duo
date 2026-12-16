@@ -216,7 +216,7 @@
     {
       "key": "ehentai",
       "name": "E-Hentai",
-      "version": "0.0.25",
+      "version": "0.0.26",
       "type": "comic",
       "category": "doujin",
       "file": "ehentai.js",
@@ -792,7 +792,7 @@
     {
       "key": "ehentai_reverse",
       "name": "E-Hentai",
-      "version": "0.0.6",
+      "version": "0.0.7",
       "type": "comic",
       "category": "other",
       "reverseSearchCategory": "gallery",

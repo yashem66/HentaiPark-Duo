@@ -228,7 +228,14 @@ pub(super) fn checked(value: Value) -> Result<Value> {
             {
                 SourceFailure::FirewallBlocked
             }
-            // A site may serve an access restriction with HTTP 200 or no status.
+            Some("BLOCKED" | "HTTP") if value["error"]["status"] == 429 => {
+                SourceFailure::RateLimited
+            }
+            // A temporary block can arrive in a successful document or be
+            // raised locally during cooldown. Keep the original HTTP status.
+            Some("BLOCKED") if value["error"]["message"] == "请求过于频繁，请稍后重试" => {
+                SourceFailure::RateLimited
+            }
             Some("BLOCKED") => SourceFailure::AccessDenied,
             Some("HTTP") if value["error"]["status"] == 403 => SourceFailure::AccessDenied,
             Some("TIMEOUT") => SourceFailure::Timeout,
