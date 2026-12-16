@@ -8,7 +8,7 @@ Park.register({
     ru: {"频道": "Канал"},
     ar: {"频道": "القناة"},
   },
-  key: 'catalog-mgs', name: 'MGStage', version: '0.0.9', minAppVersion: '0.11.0',
+  key: 'catalog-mgs', name: 'MGStage', version: '0.0.10', minAppVersion: '0.11.0',
   type: 'video', category: 'jav', metadataOnly: true,
   description: '排行榜与作品资料', homepage: 'https://www.mgstage.com/',
   domains: ['mgstage.com'],
@@ -29,7 +29,8 @@ Park.register({
     {key: 'maker', label: '制作商', dynamic: true, default: ''},
   ],
   async siteResponse(url) {
-    const response = await this.http.get(url);
+    const api = url.startsWith('https://sp.mgstage.com/api/');
+    const response = await this.http.get(url, api ? {headers: {Accept: 'application/json'}} : {});
     if (response.status === 403) throw Park.error('BLOCKED', '访问受限', {status: 403});
     this.http.ensureOk(response);
     if (/^\s*</.test(response.body)) {

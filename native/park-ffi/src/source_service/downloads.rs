@@ -228,9 +228,9 @@ pub(super) fn checked(value: Value) -> Result<Value> {
             {
                 SourceFailure::FirewallBlocked
             }
-            Some("BLOCKED" | "HTTP") if value["error"]["status"] == 403 => {
-                SourceFailure::AccessDenied
-            }
+            // A site may serve an access restriction with HTTP 200 or no status.
+            Some("BLOCKED") => SourceFailure::AccessDenied,
+            Some("HTTP") if value["error"]["status"] == 403 => SourceFailure::AccessDenied,
             Some("TIMEOUT") => SourceFailure::Timeout,
             Some("LIMIT") => SourceFailure::Limit,
             Some("NETWORK") if value["error"]["diagnostics"]["reason"] == "DNS" => {

@@ -1,5 +1,5 @@
 Park.register({
-  key: 'metadata-javdb', name: 'JavDB', version: '0.0.5', minAppVersion: '0.11.0',
+  key: 'metadata-javdb', name: 'JavDB', version: '0.0.6', minAppVersion: '0.11.0',
   type: 'video', category: 'jav', metadataOnly: true,
   description: '作品资料与磁链', homepage: 'https://javdb.com/',
   domains: ['javdb.com'],
@@ -7,7 +7,8 @@ Park.register({
     mode: 'browser', origin: 'https://javdb.com', vpnHint: true,
     confirmation: {
       selector: '.over18-modal.is-active',
-      readySelector: 'html:not(:has(.over18-modal.is-active)) :is(.movie-list, .movie-panel-info, .empty-message, form[action="/user_sessions"])',
+      // A restricted detail may contain only the login notice handled by page().
+      readySelector: 'html:not(:has(.over18-modal.is-active)) :is(.movie-list, .movie-panel-info, .empty-message, form[action="/user_sessions"], .notification.is-warning, .notification.is-danger, .message.is-warning, .message.is-danger, .alert-danger)',
       requiredCookies: ['over18'],
       auto: { clickSelector: '.over18-modal.is-active a[href^="/over18?respond=1"]' },
       message: '站点年龄确认未自动完成，请重试',

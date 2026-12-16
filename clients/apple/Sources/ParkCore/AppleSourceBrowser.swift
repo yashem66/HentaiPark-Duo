@@ -271,6 +271,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   let domains: [String]
   private let media: Bool
   private let view: WKWebView
+  #if os(iOS)
+  private var confirmationHost: UIView?
+  #endif
   private var queue: [Job] = []
   private var current: Job?
   private var ready = false
@@ -344,6 +347,22 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
        (url.port ?? 443) == (origin.port ?? 443) {
       documentURL = url
     }
+    #if os(iOS)
+    if documentURL != nil, input["confirmation"] != nil,
+       let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+         .first(where: { $0.activationState == .foregroundActive })?.keyWindow {
+      // Detached WebKit documents suspend CSS transitions, leaving age prompts without a layout.
+      // Give the document a viewport, but keep it outside the visible and interactive surface.
+      let host = UIView(frame: .zero)
+      host.clipsToBounds = true
+      host.isUserInteractionEnabled = false
+      host.accessibilityElementsHidden = true
+      view.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+      host.addSubview(view)
+      window.insertSubview(host, at: 0)
+      confirmationHost = host
+    }
+    #endif
     let rows = input["cookies"] as? [[String: String]] ?? []
     seed = rows
     Task { @MainActor in
@@ -382,11 +401,21 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     }
   }
 
+  private func detachConfirmationHost() {
+    #if os(iOS)
+    guard let host = confirmationHost else { return }
+    host.removeFromSuperview()
+    view.removeFromSuperview()
+    confirmationHost = nil
+    #endif
+  }
+
   func close(_ response: String) {
     guard !closed else { return }
     closed = true
     view.navigationDelegate = nil
     view.stopLoading()
+    detachConfirmationHost()
     let pending = queue
     queue.removeAll()
     let job = current
@@ -398,6 +427,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private func complete(_ id: String, _ response: String) {
     guard let job = current, job.id == id else { return }
     current = nil
+    detachConfirmationHost()
     job.completion(response)
     runNext()
   }
@@ -493,7 +523,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         jar.getAllCookies { done.resume(returning: $0) }
       }
       guard !closed, current?.id == id else { return }
-      let agent = try? await view.evaluateJavaScript("navigator.userAgent", in: nil, in: .defaultClient)
+      let agent = try? await view.evaluateJavaScript("navigator.userAgent", contentWorld: .defaultClient)
       guard !closed, current?.id == id else { return }
       let headers = SiteWindowCookies.headers(cookies, host: host, url: url)
       if value.removeValue(forKey: "_hiddenGate") as? Bool == true || recovering,
@@ -579,32 +609,42 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     }
   }
 
+  private static func allowedSubframe(_ url: URL?) -> Bool {
+    guard let url else { return false }
+    if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return true }
+    return url.scheme?.lowercased() == "https" && url.host?.lowercased() == "challenges.cloudflare.com"
+      && (url.port ?? 443) == 443 && url.user == nil && url.password == nil
+  }
+
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-    if action.targetFrame?.isMainFrame != true {
-      let raw = action.request.url?.absoluteString ?? ""
-      let host = action.request.url?.host?.lowercased()
-      let isCf = action.request.url?.scheme?.lowercased() == "https" && host == "challenges.cloudflare.com" &&
-        action.request.url?.user == nil && action.request.url?.password == nil &&
-        (action.request.url?.port == nil || action.request.url?.port == 443)
-      if raw == "about:blank" || raw == "about:srcdoc" || isCf {
-        decisionHandler(.allow)
-      } else {
-        decisionHandler(.cancel)
-      }
+               preferences: WKWebpagePreferences,
+               decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
+    guard !closed, let target = action.targetFrame else { decisionHandler(.cancel, preferences); return }
+    if !target.isMainFrame {
+      decisionHandler(Self.allowedSubframe(action.request.url) ? .allow : .cancel, preferences)
       return
     }
-    guard !closed, allowed(action.request.url) else {
-      decisionHandler(.cancel)
+    guard allowed(action.request.url) else {
+      decisionHandler(.cancel, preferences)
       close(#"{"error":"BLOCKED"}"#)
       return
     }
-    decisionHandler(.allow)
+    #if os(iOS)
+    // Use the desktop document for declared confirmation selectors without following mobile redirects.
+    if confirmationHost != nil { preferences.preferredContentMode = .desktop }
+    #endif
+    decisionHandler(.allow, preferences)
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-    guard !closed, response.isForMainFrame, allowed(response.response.url) else {
+    guard !closed else { decisionHandler(.cancel); return }
+    // Recheck the final frame URL after redirects without replacing the main document's status.
+    if !response.isForMainFrame {
+      decisionHandler(Self.allowedSubframe(response.response.url) ? .allow : .cancel)
+      return
+    }
+    guard allowed(response.response.url) else {
       decisionHandler(.cancel)
       close(#"{"error":"BLOCKED"}"#)
       return

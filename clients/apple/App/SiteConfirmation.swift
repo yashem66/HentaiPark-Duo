@@ -209,7 +209,7 @@ extension View {
       jar.getAllCookies { done.resume(returning: $0) }
     }
     let rows = SiteWindowCookies.headers(cookies, host: host, url: url)
-    let userAgent = try await view.evaluateJavaScript("navigator.userAgent", in: nil, in: .defaultClient)
+    let userAgent = try await view.evaluateJavaScript("navigator.userAgent", contentWorld: .defaultClient)
     guard let userAgent = userAgent as? String, self.view === view, !view.isLoading, view.url == url, canResume
     else { throw SiteReadError.malformed }
     try session.finishVerification(address: url.absoluteString, cookies: rows, userAgent: userAgent)

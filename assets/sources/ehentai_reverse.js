@@ -29,11 +29,19 @@ Park.register({
       "成人画廊图片反搜；返回匹配画廊与原站标签": "بحث عكسي في معارض البالغين مع المعارض المطابقة والوسوم الأصلية"
     }
   },
-  key: 'ehentai_reverse', name: 'E-Hentai', version: '0.0.5', minAppVersion: '0.9.2', apiVersion: 2,
+  key: 'ehentai_reverse', name: 'E-Hentai', version: '0.0.6', minAppVersion: '0.9.2', apiVersion: 2,
   type: 'comic', category: 'other', reverseSearchCategory: 'gallery',
   homepage: 'https://e-hentai.org/',
   description: '成人画廊图片反搜；返回匹配画廊与原站标签',
   domains: ['e-hentai.org'], network: { vpnHint: true },
+  checkResponse(response) {
+    const body = String(response.body || '');
+    if (/Your IP address has been temporarily banned/i.test(body) ||
+        (body.length < 1024 && /\btemporarily banned\b/i.test(body) && /\bexcessive\b/i.test(body))) {
+      throw Park.error('BLOCKED', '请求过于频繁，请稍后重试');
+    }
+    this.http.ensureOk(response);
+  },
   parseResults(html) {
     const doc = Park.html.parse(html);
     if (/No hits found|No unfiltered results/i.test(html)) return [];
@@ -81,10 +89,10 @@ Park.register({
       if (url.hostname !== 'e-hentai.org' || url.pathname !== '/' || !/^[a-f0-9]{40}$/i.test(url.searchParams.get('f_shash') || '')) throw Park.error('PARSE', '反搜服务返回无效数据');
       url.searchParams.set('fs_similar', 'on');
       const result = await this.http.get(url.href, {timeout:90000});
-      this.http.ensureOk(result);
+      this.checkResponse(result);
       return this.parseResults(result.body);
     }
-    this.http.ensureOk(response);
+    this.checkResponse(response);
     if (/Please wait a bit longer between each file search/i.test(response.body)) {
       if (!retried) {
         await new Promise(resolve => setTimeout(resolve, 4500));

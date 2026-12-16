@@ -8,7 +8,7 @@ Park.register({
     ru: {"上月": "Прошлый месяц", "官方卖家榜": "Официальный рейтинг продавцов"},
     ar: {"上月": "الشهر الماضي", "官方卖家榜": "ترتيب البائعين الرسمي"},
   },
-  key: 'catalog-fc2', name: 'FC2', version: '0.0.12', minAppVersion: '0.11.0',
+  key: 'catalog-fc2', name: 'FC2', version: '0.0.13', minAppVersion: '0.11.0',
   type: 'video', category: 'jav', metadataOnly: true,
   description: '排行榜与作品资料', homepage: 'https://adult.contents.fc2.com/',
   domains: ['fc2.com'],
@@ -68,7 +68,19 @@ Park.register({
     const page=Math.max(1,Number(req.page)||1),url=new URL('search/',this.homepage);
     url.searchParams.set('q',String(req.keyword||'').trim());url.searchParams.set('page',page);
     if (req.filters?.type) url.searchParams.set('type',req.filters.type);
-    const response=await this.contentPage(url.href),doc=Park.html.parse(response.body),seen=new Set();
+    // Inspect the first hop before the site's login service leaves the search origin.
+    const response=await this.http.get(url.href,{mode:'native',followRedirects:false});
+    if ([301,302,303,307,308].includes(response.status)) {
+      const next=Park.url.parse(response.headers.location,url.href,this.domains);
+      if (next && next.origin+next.pathname===this.account.loginUrl) throw Park.error('LOGIN_REQUIRED','请先登录');
+      throw Park.error('BLOCKED','访问受限');
+    }
+    this.http.ensureOk(response);
+    let doc=Park.html.parse(response.body);
+    if (doc.querySelector(this.network.confirmation.selector)) {
+      doc=Park.html.parse((await this.contentPage(url.href)).body);
+    }
+    const seen=new Set();
     const items=[...doc.querySelectorAll('a[href*="/article/"],a[href*="/article_search.php?id="]')].map(a=>{
       const link=Park.url.parse(a.getAttribute('href'),this.homepage,this.domains);
       if (link?.hostname!=='adult.contents.fc2.com') return null;
