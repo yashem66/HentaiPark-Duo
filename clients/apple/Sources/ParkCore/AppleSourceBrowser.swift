@@ -844,7 +844,12 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         }
         let loading = raw == "LOADING" || raw == "PARSING"
         if loading || (!stable && (200..<300).contains(self.status)) {
-          guard duringLoad || DispatchTime.now() < self.documentDeadline else {
+          // A verified navigation can finish just after the challenge deadline.
+          // Allow one stability check of its completed document within the
+          // original request budget. Pending challenges keep their own limit.
+          let settle = self.challengeRetried && !loading && !stable &&
+            self.view.url == self.documentURL && DispatchTime.now() + 1 < self.requestDeadline
+          guard duringLoad || settle || DispatchTime.now() < self.documentDeadline else {
             self.close(#"{"error":"RECEIVE_TIMEOUT"}"#)
             return
           }

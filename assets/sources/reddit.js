@@ -97,8 +97,18 @@
     return {id:String(item.id),title:community+' · '+String(item.title||''),subtitle:item.selftext||'',text:item.selftext||'',uploader:item.author||'',authors:item.author?[item.author]:[],url:HOME+String(item.permalink||''),date:item.created_utc?new Date(item.created_utc*1000).toISOString():'',media:m,cover:m[0].preview||m[0].url,mediaKind:m[0].type==='video'?'video':'comic',pages:m.filter(x=>x.type==='image').length};
   }
   function listing(data,target){const children=data?.data?.children||[];const items=children.map(x=>work(x.data,target)).filter(Boolean);const after=data?.data?.after;return {items,cursor:after||null,hasNext:!!after};}
+  function communityCursor(value,target) {
+    if(typeof value!=='string' || !value.startsWith('/svc/shreddit/community-more-posts/'))return null;
+    const url=Park.url.parse(value,HOME,['reddit.com']);
+    if(!url || url.origin!==HOME || !url.pathname.startsWith('/svc/shreddit/community-more-posts/') ||
+       url.searchParams.getAll('name').length!==1 || url.searchParams.get('name').toLowerCase()!==target.id)return null;
+    return url.pathname+url.search;
+  }
   function communityPage(html,target) {
     const doc=Park.html.parse(html), nodes=[...doc.querySelectorAll('shreddit-post')];
+    if(!nodes.length && doc.querySelector('form input[type="hidden"][name="js_challenge"]')){
+      throw Park.error('CONFIRM_REQUIRED','站点验证暂未完成',{url:HOME+'/r/'+target.id+'/'});
+    }
     if(!nodes.length)throw Park.error('PARSE',FAIL);
     const items=[],seen=new Set();
     for(const node of nodes){
@@ -124,24 +134,26 @@
         if(urls.has(key))continue;
         urls.add(key);media.push({id:String(media.length),type:'image',url,preview:url});
       }
-      const text=node.querySelector('[slot="text-body"]')?.textContent?.trim()||'';
-      items.push({id,title:node.getAttribute('post-title')||'',text,subtitle:text,
+      const title=(node.getAttribute('post-title')||'').trim();
+      const body=node.querySelector('[slot="text-body"]')?.textContent?.trim()||'';
+      // 公开列表中的链接帖可能只有标题，保留原帖入口，不请求外部链接。
+      const text=body||(!media.length?title:'');
+      if(!text&&!media.length)continue;
+      items.push({id,title,text,subtitle:body,
         uploader:node.getAttribute('author')||'',url:HOME+(node.getAttribute('permalink')||''),
         date:node.getAttribute('created-timestamp')||'',media,
         cover:media[0]?.preview||'',mediaKind:media[0]?.type==='video'?'video':'comic',
         pages:media.filter(x=>x.type==='image').length});
     }
     if(!items.length)throw Park.error('PARSE',FAIL);
-    const next=[...doc.querySelectorAll('faceplate-partial[src]')].map(x=>x.getAttribute('src'))
-      .find(value=>value.startsWith('/svc/shreddit/community-more-posts/')&&new URL(value,HOME).searchParams.get('name')?.toLowerCase()===target.id);
+    const next=[...doc.querySelectorAll('faceplate-partial[src]')].map(x=>communityCursor(x.getAttribute('src'),target)).find(Boolean);
     return {items,cursor:next||null,hasNext:!!next};
   }
   async function communityPosts(source,target,options={}) {
     let path='/r/'+target.id+'/';
     if(options.cursor){
-      const next=Park.url.parse(options.cursor,HOME,['reddit.com']);
-      if(!next)throw Park.error('CONFIG','Reddit 分页数据无效');
-      path=next.pathname+next.search;
+      path=communityCursor(options.cursor,target);
+      if(!path)throw Park.error('CONFIG','Reddit 分页数据无效');
     }
     const r=await source.http.get(HOME+path,{mode:'browser'});
     if(r.status===401)throw Park.error('LOGIN_REQUIRED','请先登录 Reddit');
@@ -220,7 +232,7 @@
   }
   Park.register({
     i18n:{'zh-Hant':{"红迪":"Reddit",'请先登录 Reddit':'請先登入 Reddit','Reddit 登录信息无效，请重新登录':'Reddit 登入資訊無效，請重新登入','Reddit 推荐、社区浏览与已加入社区':'Reddit 推薦、社群瀏覽與已加入社群'},ja:{"红迪":"Reddit",'请先登录 Reddit':'Reddit にログインしてください'},ko:{"红迪":"레딧",'请先登录 Reddit':'Reddit에 로그인하세요'},en:{"红迪":"Reddit",'请先登录 Reddit':'Sign in to Reddit first'},es:{"红迪":"Reddit",'请先登录 Reddit':'Inicia sesión en Reddit primero'},ru:{"红迪":"Reddit",'请先登录 Reddit':'Сначала войдите в Reddit'},ar:{"红迪":"ريديت",'请先登录 Reddit':'سجّل الدخول إلى Reddit أولاً'}},
-    key:'reddit',name:'红迪',version: '0.0.17', minAppVersion: '0.13.6',postShortVideos:true,type:'comic',category:'other',homepage:HOME,domains:['reddit.com','www.reddit.com','old.reddit.com','accounts.reddit.com','oauth.reddit.com'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME,referrerDomains:['redgifs.com']},description:'Reddit 推荐、社区浏览与已加入社区',idExample:'r/AskReddit',defaultFeed:'recommended',feeds:[{key:'recommended',label:'推荐'},{key:'popular',label:'热门'}],
+    key:'reddit',name:'红迪',version: '0.0.18', minAppVersion: '0.13.6',postShortVideos:true,type:'comic',category:'other',homepage:HOME,domains:['reddit.com','www.reddit.com','old.reddit.com','accounts.reddit.com','oauth.reddit.com'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME,referrerDomains:['redgifs.com']},description:'Reddit 推荐、社区浏览与已加入社区',idExample:'r/AskReddit',defaultFeed:'recommended',feeds:[{key:'recommended',label:'推荐'},{key:'popular',label:'热门'}],
     async comments(value, req = {}) {
       logged(this);
       const id = String(value), parent = req.parentId == null ? null : String(req.parentId);
@@ -292,7 +304,8 @@
       if(!video?.url)throw Park.error('UNSUPPORTED','此影片暂无可用播放地址');
       return [{url:video.url,format:video.format||'mp4',preferred:true}];
     },
-    account:{type:'cookies',title:'登录 Reddit',hint:'请在 Reddit 页面完成登录；需允许第三方 OAuth 页面和回调。',loginUrl:HOME+'/login/',loginDomains:['reddit.com','www.reddit.com','old.reddit.com','accounts.reddit.com','oauth.reddit.com','accounts.google.com','appleid.apple.com','account.apple.com'],cookieUrl:HOME+'/',required:true,requiredCookies:['reddit_session'],fields:[{key:'reddit_session',label:'reddit_session',secret:true}],async login(values){await this.cookies.set(HOME+'/',{reddit_session:values.reddit_session});try{const d=await me(this);if(!d)throw Park.error('LOGIN_REQUIRED','Reddit 登录信息无效，请重新登录');this.store.set('account',{name:d.name});return {name:d.name};}catch(e){await this.cookies.clear(HOME+'/');throw e;}},async logout(){await this.cookies.clear(HOME+'/');this.store.set('account',null);},async status(){const cookies=await this.cookies.get(HOME+'/');if(!cookies.reddit_session){this.store.set('account',null);return {loggedIn:false};}const a=await me(this);this.store.set('account',a?{name:a.name}:null);return {loggedIn:!!a,name:a?.name||''};}},
+    // 公开社区可匿名浏览，推荐、搜索、作品和已加入社区仍逐项要求登录。
+    account:{type:'cookies',title:'登录 Reddit',hint:'请在 Reddit 页面完成登录；需允许第三方 OAuth 页面和回调。',loginUrl:HOME+'/login/',loginDomains:['reddit.com','www.reddit.com','old.reddit.com','accounts.reddit.com','oauth.reddit.com','accounts.google.com','appleid.apple.com','account.apple.com'],cookieUrl:HOME+'/',required:false,requiredCookies:['reddit_session'],fields:[{key:'reddit_session',label:'reddit_session',secret:true}],async login(values){await this.cookies.set(HOME+'/',{reddit_session:values.reddit_session});try{const d=await me(this);if(!d)throw Park.error('LOGIN_REQUIRED','Reddit 登录信息无效，请重新登录');this.store.set('account',{name:d.name});return {name:d.name};}catch(e){await this.cookies.clear(HOME+'/');throw e;}},async logout(){await this.cookies.clear(HOME+'/');this.store.set('account',null);},async status(){const cookies=await this.cookies.get(HOME+'/');if(!cookies.reddit_session){this.store.set('account',null);return {loggedIn:false};}const a=await me(this);this.store.set('account',a?{name:a.name}:null);return {loggedIn:!!a,name:a?.name||''};}},
     subscription:{communities:true,hint:'可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。',normalize,async targets(options={}){return options.mode==='page'?joinedPage(this,options):joined(this);},async resolve(input){const t=normalize(input);await communityPosts(this,t);return t;},async posts(input,options){return communityPosts(this,normalize(input),options);},async media(scope,options={}){
       const result=scope.search?await this.search({...options,...scope.search}):scope.target
         ?await this.subscription.posts.call(this,scope.target,options)

@@ -9,7 +9,7 @@ Park.register({
     "ru": {"竖屏短视频推荐，支持连续播放和搜索": "Рекомендации вертикальных видео с непрерывным просмотром и поиском"},
     "ar": {"竖屏短视频推荐，支持连续播放和搜索": "اقتراحات مقاطع عمودية تدعم التشغيل المتواصل والبحث"},
   },
-  key: 'tikporn', name: 'Tik.porn', version: '0.0.11', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
+  key: 'tikporn', name: 'Tik.porn', version: '0.0.12', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
   color: '#FF427B', description: '竖屏短视频推荐，支持连续播放和搜索', language: 'en',
   homepage: 'https://tik.porn/', domains: ['tik.porn'],
   network: {mode: 'browser', origin: 'https://tik.porn', vpnHint: true},
@@ -75,9 +75,17 @@ Park.register({
   async search(req = {}) {
     const keyword = String(req.keyword || '').trim(), page = Math.max(1, Math.floor(Number(req.page) || 1));
     if (!keyword) return {items: [], page: 1, hasNext: false};
-    // 首页加载后会移除 page=1，直接使用规范地址，避免宿主等待已被改写的导航地址。
-    const path = '/?s=' + encodeURIComponent(keyword) + (page > 1 ? '&page=' + page : '');
-    const data = (await this.page(path)).initialVideoResults;
+    const query = 's=' + encodeURIComponent(keyword);
+    let result = await this.page('/?' + query + (page > 1 ? '&page=' + page : ''));
+    // 站点偶尔只返回搜索页外壳。仅在查询和页码匹配且结果均为 null 时，
+    // 用显式页码的等价地址再读一次。正常的空列表不重试。
+    const incomplete = p => p.initialQuery === keyword && Number(p.page) === page &&
+      p.initialVideoResults === null && p.initialResults === null && p.initialRelatedSearches === null;
+    if (incomplete(result)) {
+      result = await this.page('/?page=' + page + '&' + query);
+      if (incomplete(result)) throw Park.error('NETWORK', '短视频请求失败');
+    }
+    const data = result.initialVideoResults;
     if (!data || !Array.isArray(data.data) || !data.pagination || Number(data.pagination.page) !== page) throw Park.error('PARSE', '短视频数据解析失败');
     return {items: data.data.map(v => this.item(v)).filter(Boolean), page,
       hasNext: data.pagination.hasMore === true, totalPages: Number(data.pagination.totalPages) || undefined};

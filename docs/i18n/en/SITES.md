@@ -20,6 +20,8 @@ In site settings, you can set the User-Agent and headers for HTTPS requests the 
 
 When you sign in to PicACG (哔咔漫画) manually, the app keeps a session token and discards your password. Sign in again when the token expires. Only the optional managed account stores encrypted credentials for automatic sign-in.
 
+In Subscriptions, you can browse posts from public Reddit communities and public X accounts without signing in when the site allows it. Recommendations and search still require sign-in.
+
 ## Supported sites
 
 | Category | Sites / services |

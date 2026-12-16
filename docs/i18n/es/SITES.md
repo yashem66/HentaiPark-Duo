@@ -20,6 +20,8 @@ En los ajustes del sitio puedes definir el User-Agent y las cabeceras de las sol
 
 Al iniciar sesión manualmente en PicACG (哔咔漫画), la aplicación conserva el token y descarta la contraseña. Cuando caduque el token, vuelve a iniciar sesión. Solo si activas la cuenta administrada se guardarán cifradas las credenciales de acceso automático.
 
+En Suscripciones puedes ver publicaciones de comunidades públicas de Reddit y de cuentas públicas de X sin iniciar sesión cuando el sitio lo permite. Las recomendaciones y las búsquedas siguen requiriendo iniciar sesión.
+
 ## Sitios compatibles
 
 | Categoría | Sitios / servicios |
