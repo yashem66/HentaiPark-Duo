@@ -261,7 +261,12 @@ private struct SiteWorkTag: Decodable, Sendable {
     } else {
       let group = try decoder.container(keyedBy: Keys.self)
       namespace = try group.decodeIfPresent(String.self, forKey: .namespace) ?? ""
-      entries = try group.decode([DetailSearchTag].self, forKey: .tags)
+      // Some sources return individual {name, keyword, filters} tags without a group.
+      if group.contains(.tags) {
+        entries = try group.decode([DetailSearchTag].self, forKey: .tags)
+      } else {
+        entries = [try DetailSearchTag(from: decoder)]
+      }
     }
   }
 }

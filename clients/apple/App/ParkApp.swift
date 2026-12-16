@@ -1184,7 +1184,7 @@ private extension LibraryDestination {
                 MovieReader(key: key, title: work.chapters.first(where: { $0.id == key.chapterId })?.title ?? work.title,
                              incognito: access.privacy?.incognito == true, showBack: showBack, tr: access.tr, back: back, library:online).id(key)
             } else {
-                PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:back,library:online,changeChapter: { route.wrappedValue = .chapter($0) }).id(key)
+                PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:back,library:online,changeChapter: { route.wrappedValue = .chapter($0) }).id(work.libraryID)
             }
         } else {
             VStack {
@@ -1318,6 +1318,35 @@ private extension UIWindow {
     var library:SourceLibrary? = nil
     var initialPage: Int? = nil
     var changeChapter: ((ChapterKey) -> Void)?
+    // Keep private choices across chapters, but never beyond this work's reader.
+    @State private var privateMode: PrivateComicMode = .stored
+
+    var body: some View {
+        ComicChapterReader(incognito: incognito, tr: tr, session: session, key: key, work: work,
+                           showBack: showBack, back: back, library: library, initialPage: initialPage,
+                           changeChapter: changeChapter, privateMode: $privateMode)
+            .id(key)
+            .onChange(of: incognito) { _ in privateMode = .stored }
+    }
+}
+
+private enum PrivateComicMode {
+    case stored
+    case selected(ComicReadingMode?) // nil explicitly follows the default, even for a saved work.
+}
+
+@MainActor private struct ComicChapterReader: View {
+    let incognito:Bool
+    let tr:(String)->String
+    let session: ProgressSession
+    let key: ChapterKey
+    let work: LibraryWork
+    let showBack: Bool
+    let back: () -> Void
+    var library:SourceLibrary? = nil
+    var initialPage: Int? = nil
+    var changeChapter: ((ChapterKey) -> Void)?
+    @Binding var privateMode: PrivateComicMode
     @State private var images: ChapterImages?
     @State private var image: CGImage?
     @State private var current: Int32 = 0
@@ -1341,7 +1370,11 @@ private extension UIWindow {
     #endif
     @Environment(\.scenePhase) private var phase
     @Environment(\.privacyObscured) private var obscured
-    @State private var readingSettings: ComicReadingSettings?
+    @State private var storedSettings: ComicReadingSettings?
+    private var readingSettings: ComicReadingSettings? {
+        guard incognito, case let .selected(mode) = privateMode, let storedSettings else { return storedSettings }
+        return ComicReadingSettings(workMode: mode, defaultMode: storedSettings.defaultMode)
+    }
     @State private var savingMode = false
     @State private var modeError = false
     @State private var settingsRevision = 0
@@ -1366,6 +1399,15 @@ private extension UIWindow {
         return first
     }
 
+    private func selectMode(_ mode: ComicReadingMode?) {
+        if incognito {
+            privateMode = .selected(mode)
+            modeError = false
+        } else {
+            changeMode { try await session.setComicMode(key, mode: mode) }
+        }
+    }
+
     private func changeMode(_ operation: @escaping () async throws -> Void) {
         guard !savingMode else { return }
         savingMode = true
@@ -1387,17 +1429,17 @@ private extension UIWindow {
             if let settings = readingSettings {
                 Picker(tr("阅读模式（仅本作）"), selection: Binding(
                     get: { settings.effective },
-                    set: { value in changeMode { try await session.setComicMode(key, mode: value) } }
+                    set: selectMode
                 )) {
                     ForEach(ComicReadingMode.allCases, id: \.self) { mode in
                         Text(tr(mode.label)).tag(mode)
                     }
                 }
                 if settings.workMode != nil {
-                    if settings.workMode != settings.defaultMode {
-                        Button(tr("设为默认")) { changeMode { try await session.promoteComicMode(key) } }
+                    if let mode = settings.workMode, mode != settings.defaultMode {
+                        Button(tr("设为默认")) { changeMode { try await session.setDefaultComicMode(mode) } }
                     }
-                    Button(tr("跟随默认")) { changeMode { try await session.setComicMode(key, mode: nil) } }
+                    Button(tr("跟随默认")) { selectMode(nil) }
                 }
             } else {
                 Button(tr("重试")) { settingsRevision += 1 }
@@ -1639,7 +1681,7 @@ private extension UIWindow {
                 try Task.checkCancellation()
                 let cropChanged = (appearance?.crop ?? false) != view.crop
                 appearance = view
-                readingSettings = settings
+                storedSettings = settings
                 if cropChanged { retry += 1 }
                 modeError = false
             } catch { if !Task.isCancelled { modeError = true } }

@@ -137,6 +137,11 @@ public struct ComicReadingSettings: Sendable {
     public let workMode: ComicReadingMode?
     public let defaultMode: ComicReadingMode
     public var effective: ComicReadingMode { workMode ?? defaultMode }
+
+    public init(workMode: ComicReadingMode?, defaultMode: ComicReadingMode) {
+        self.workMode = workMode
+        self.defaultMode = defaultMode
+    }
 }
 
 private struct ComicDefaults: Decodable, Sendable {
@@ -498,13 +503,8 @@ public actor ProgressSession {
         await MainActor.run { NotificationCenter.default.post(name: .parkReaderModeChanged, object: nil) }
     }
 
-    public func promoteComicMode(_ key: ChapterKey) async throws {
-        try await run { store, _ in
-            guard let raw = try store.readerMode(key: key), ComicReadingMode(rawValue: raw) != nil else {
-                throw CocoaError(.coderInvalidValue)
-            }
-            try store.savePreference(name: "readerMode", json: String(raw))
-        }
+    public func setDefaultComicMode(_ mode: ComicReadingMode) async throws {
+        try await run { store, _ in try store.savePreference(name: "readerMode", json: String(mode.rawValue)) }
         await MainActor.run { NotificationCenter.default.post(name: .parkReaderModeChanged, object: nil) }
     }
 

@@ -1074,8 +1074,11 @@ struct MovieReader: View {
     HStack(spacing: 4) {
       if showBack {
         Button { afterCheckpoint(back) } label: {
-          Image(systemName: "chevron.backward").frame(minWidth: 44, minHeight: 44)
+          Image(systemName: "chevron.backward")
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .layoutPriority(1)
         .accessibilityLabel(Text(tr("返回"))).accessibilityIdentifier("movie-back")
         .disabled(changing)
       }

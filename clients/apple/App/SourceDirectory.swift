@@ -1432,7 +1432,7 @@ private enum DetailDestination: Hashable, Identifiable {
           incognito: incognito, tr: tr, session: session, key: chapter, work: work, showBack: true,
           back: { self.chapter = nil; previewPage = nil }, library: library, initialPage: previewPage,
           changeChapter: { next in previewPage = nil; self.chapter = next }
-        ).id(chapter)
+        ).id(work.libraryID)
       }
     } else {
       details
