@@ -489,7 +489,6 @@ private extension View {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
                     if options.selecting {
-                        ParkHaptics.selection()
                         options.setSelected(work.libraryID, to: !selected)
                     } else if localOnly {
                         expanded = expanded == work.libraryID ? nil : work.libraryID
@@ -508,11 +507,9 @@ private extension View {
                                     placeholder: placeholder
                                 )
                                 if options.selecting {
-                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                        .font(.title3)
-                                        .foregroundColor(selected ? .accentColor : .white)
-                                        .padding(6)
-                                        .background(Circle().fill(ParkPalette.scrim))
+                                    ParkSelectionMark(selected: selected)
+                                        .padding(4)
+                                        .background(ParkPalette.card(scheme), in: Circle())
                                         .padding(6)
                                 }
                                 if options.display.badgeUnread, let info, !info.oneShot, info.unread > 0 {
@@ -523,7 +520,7 @@ private extension View {
                                 }
                             }
                             Text(work.title)
-                                .font(.system(.subheadline, design: .serif).weight(.medium))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundColor(ParkPalette.onSurface(scheme))
                                 .lineLimit(textSize.isAccessibilityCategory ? nil : 2)
                                 .multilineTextAlignment(.leading)
@@ -547,8 +544,7 @@ private extension View {
                     } else {
                         HStack(alignment: .center, spacing: ParkGap.m) {
                             if options.selecting {
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundColor(selected ? .accentColor : ParkPalette.onSurfaceVariant(scheme))
+                                ParkSelectionMark(selected: selected)
                             }
                             ParkCoverImage(
                                 session: session,
@@ -562,7 +558,7 @@ private extension View {
                             .frame(width: 46, height: 64)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(work.title)
-                                    .font(.system(.body, design: .serif).weight(.medium))
+                                    .font(.headline)
                                     .foregroundColor(ParkPalette.onSurface(scheme))
                                     .lineLimit(textSize.isAccessibilityCategory ? nil : 2)
                                     .multilineTextAlignment(.leading)
@@ -594,7 +590,7 @@ private extension View {
                         .contentShape(Rectangle())
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ParkPressStyle())
                 .accessibilityLabel(Text(work.title))
                 .accessibilityValue(Text(badgeDescription(info)))
                 .accessibilityAddTraits(selected ? [.isSelected] : [])
@@ -752,7 +748,6 @@ enum DownloadTileAction: Equatable {
 
     private func select() {
         guard !selection.selecting else { return }
-        ParkHaptics.selection()
         selection.selected = [work.libraryID]
         selection.selecting = true
     }
@@ -853,6 +848,7 @@ private struct ShelfSearchBar: UIViewRepresentable {
     @State private var failed = false
     @State private var name = ""
     @State private var outcome = ""
+    @State private var layoutChanges = 0
 
     private var targets: [LibraryWork] { visible.filter { options.selected.contains($0.libraryID) } }
     private var hasActiveFilters: Bool {
@@ -866,6 +862,8 @@ private struct ShelfSearchBar: UIViewRepresentable {
 
     var body: some View {
         shelfList
+            .parkFeedback(.selection, trigger: options.selected.count, active: options.selecting)
+            .parkFeedback(.selection, trigger: layoutChanges)
             .disabled(working)
             .onChange(of: incognito) { _ in
                 searchDraft = ""
@@ -948,7 +946,7 @@ private struct ShelfSearchBar: UIViewRepresentable {
             Text(tr("加载失败"))
         }
         if options.selecting {
-            Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(targets.count)))
+            ParkSelectionCount(count: targets.count, tr: tr)
                 .accessibilityIdentifier("shelf-selection-count")
         } else {
             if !options.categories.isEmpty {
@@ -963,9 +961,9 @@ private struct ShelfSearchBar: UIViewRepresentable {
         if !outcome.isEmpty { Text(outcome).font(.footnote).foregroundStyle(.secondary) }
         if visible.isEmpty {
             if !options.failed {
-                Label(tr(filtering ? "没有匹配的记录" : "还没有收藏"),
-                      systemImage: filtering ? "magnifyingglass" : "heart")
-                    .foregroundStyle(.secondary)
+                ParkEmptyState(icon: filtering ? "magnifyingglass" : "heart",
+                               title: tr(filtering ? "没有匹配的记录" : "还没有收藏"))
+                    .listRowBackground(Color.clear)
                 if filtering && !options.selecting {
                     Button(tr("清除筛选")) {
                         beginDraft()
@@ -1047,7 +1045,7 @@ private struct ShelfSearchBar: UIViewRepresentable {
                 try await session.setShelfGrid(next)
                 options.grid = next
                 failed = false
-                ParkHaptics.selection()
+                layoutChanges += 1
             } catch { failed = true }
         }
     }

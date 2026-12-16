@@ -304,11 +304,28 @@ struct ParkApp: App {
         Group {
             if let settings = access.privacy {
                 if settings.adultConfirmed != true {
-                    VStack {
-                        Text(access.tr("这里的内容来自第三方站点，可能包含成人内容。继续前请确认：你已年满 18 周岁（或所在地区的法定成年年龄），并且在你所在的地区浏览此类内容是合法的。"))
-                        Button(access.tr("我已成年，继续")) { Task { await access.load(confirmAge: true) } }.disabled(access.busy)
-                        if access.failed { Text(access.tr("保存失败，请重试")) }
-                    }.padding()
+                    GeometryReader { proxy in
+                        ScrollView {
+                            VStack(spacing: ParkGap.xl) {
+                                Image(systemName: "hand.raised.fill")
+                                    .font(.largeTitle).foregroundStyle(Color.accentColor)
+                                    .frame(width: 80, height: 80)
+                                    .background(Color.accentColor.opacity(0.12), in: Circle())
+                                    .accessibilityHidden(true)
+                                Text(access.tr("这里的内容来自第三方站点，可能包含成人内容。继续前请确认：你已年满 18 周岁（或所在地区的法定成年年龄），并且在你所在的地区浏览此类内容是合法的。"))
+                                    .font(.body).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+                                Button { Task { await access.load(confirmAge: true) } } label: {
+                                    Text(access.tr("我已成年，继续")).font(.headline)
+                                        .frame(maxWidth: .infinity, minHeight: 30)
+                                }
+                                .controlSize(.large).parkCapsuleBorder().parkPrimaryButton().disabled(access.busy)
+                                if access.failed { Text(access.tr("保存失败，请重试")) }
+                            }
+                            .padding(ParkGap.xl)
+                            .frame(maxWidth: 500, minHeight: proxy.size.height)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
                 } else if access.locked {
                     VStack {
                         Text(access.tr("HentaiPark 已锁定"))
@@ -589,6 +606,7 @@ private extension LibraryDestination {
     @Environment(\.sizeCategory) private var textSize
     @Environment(\.scenePhase) private var phase
     #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSize
     @ObservedObject private var notices = SubscriptionNotifications.shared
     @Environment(\.windowSceneIdentifier) private var sceneIdentifier
     @Environment(\.privacyObscured) private var obscured
@@ -735,7 +753,7 @@ private extension LibraryDestination {
             NavigationStack {
                 section(index)
                     .navigationTitle(access.tr(labels[index]))
-                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationBarTitleDisplayMode(.large)
                     .navigationDestination(isPresented: Binding(
                         get: { destinations[index] != nil && destinations[index]?.searchRoute == nil },
                         set: { if !$0 && destinations[index]?.searchRoute == nil { leave(index) } }
@@ -752,12 +770,25 @@ private extension LibraryDestination {
             )) {
                 section(index)
                     .navigationTitle(access.tr(labels[index]))
-                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationBarTitleDisplayMode(index == 3 ? .large : .inline)
                     .navigationSplitViewColumnWidth(min: 300, ideal: 380, max: 520)
                     .toolbar(reading ? .hidden : .automatic, for: .navigationBar)
             } detail: {
                 if case .categories? = destinations[index] {
                     detail(showBack: false, index: index)
+                } else if case .settings? = destinations[index] {
+                    detail(showBack: false, index: index)
+                        .navigationTitle(access.tr("应用设置"))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            if horizontalSize == .regular {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button { leave(index) } label: {
+                                        Label(access.tr("返回"), systemImage: "xmark")
+                                    }
+                                }
+                            }
+                        }
                 } else if !reading, destinations[index] != nil {
                     detail(showBack: true, index: index)
                         .toolbar(.hidden, for: .navigationBar)
@@ -862,25 +893,101 @@ private extension LibraryDestination {
         #endif
     }
 
-    private func discoveryAction(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+    private func discoveryAction(_ title: String, _ icon: String, _ tint: Color,
+                                 action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: icon).font(.title3).foregroundColor(.accentColor)
-                Text(access.tr(title)).font(.subheadline).multilineTextAlignment(.center)
+            VStack(spacing: ParkGap.s) {
+                Image(systemName: icon)
+                    .font(.title3.weight(.semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                    .frame(width: 48, height: 48)
+                    .background(tint, in: Circle())
+                    .accessibilityHidden(true)
+                Text(access.tr(title))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.primary)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, minHeight: 52)
+            .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(ParkPressStyle())
+    }
+
+    private var discoveryShortcuts: some View {
+        VStack(spacing: ParkGap.l) {
+            HStack(spacing: ParkGap.s) {
+                Button { destination = .search } label: {
+                    HStack(spacing: ParkGap.s) {
+                        Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                        Text(access.tr(textSize.isAccessibilityCategory ? "搜索" : "搜索作品名或标签"))
+                            .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                    }
+                        .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                        .padding(.vertical, ParkGap.s)
+                        .padding(.horizontal, ParkGap.l)
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                        .background(ParkPalette.card(scheme), in: RoundedRectangle(cornerRadius: 25, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(access.tr("搜索"))
+                .accessibilityIdentifier("discover-search")
+                Button { destination = .reverseImage } label: {
+                    Label(access.tr("图片反搜"), systemImage: "photo")
+                        .labelStyle(.iconOnly)
+                        .font(.title3.weight(.medium))
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 50, height: 50)
+                        .background(ParkPalette.card(scheme), in: Circle())
+                }
+                .accessibilityIdentifier("reverse-image")
+            }
+            .buttonStyle(ParkPressStyle())
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: ParkGap.s, alignment: .top),
+                                     count: textSize.isAccessibilityCategory ? 2 : 4), spacing: ParkGap.l) {
+                discoveryAction("浏览历史", "clock.fill", Color(parkRGB: scheme == .dark ? 0x6EB8FF : 0x1664C3)) { presentedHistory = .all }
+                discoveryAction("排行榜", "chart.bar.fill", Color(parkRGB: scheme == .dark ? 0xFFA860 : 0xB44C0E)) { destination = .rankings }
+                discoveryAction("全部站点", "square.grid.2x2.fill", Color(parkRGB: scheme == .dark ? 0x58D7C6 : 0x00766C)) { destination = .sites }
+                discoveryAction("订阅", "bell.fill", Color(parkRGB: scheme == .dark ? 0xB1A4FF : 0x5940C9)) { destination = .subscriptions }
+            }
+        }
+        .frame(maxWidth: 680)
+        .frame(maxWidth: .infinity)
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
+        .listRowBackground(Color.clear)
+    }
+
+    private func libraryLink(_ title: String, _ icon: String, _ tint: Color,
+                             route: LibraryDestination) -> some View {
+        Button { destination = route } label: {
+            HStack(spacing: ParkGap.m) {
+                Image(systemName: icon)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(tint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(access.tr(title)).foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ParkPressStyle())
     }
 
     @ViewBuilder private func section(_ index: Int) -> some View {
         if index == 3 {
             List {
                 Section {
-                    Button { destination = .settings } label: { Label(access.tr("应用设置"), systemImage: "gearshape") }
-                    Button { destination = .manageSites } label: { Label(access.tr("站点管理"), systemImage: "globe") }
-                    Button { destination = .localTavern } label: { Label(access.tr("角色卡与世界书"), systemImage: "person.text.rectangle") }
+                    libraryLink("应用设置", "gearshape.fill", .gray, route: .settings)
+                    libraryLink("站点管理", "globe", .blue, route: .manageSites)
+                    libraryLink("角色卡与世界书", "person.text.rectangle.fill", .indigo, route: .localTavern)
                 }
                 Section {
                     Toggle(isOn: Binding(get: { access.privacy?.incognito == true }, set: { enabled in
@@ -901,23 +1008,36 @@ private extension LibraryDestination {
             } else if index == 0 {
                 let history = rows.filter { $0.historyMs != nil && !model.hiddenHistory.contains($0.libraryID) }
                 List {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilityCategory ? 156 : 86))], spacing: 16) {
-                        discoveryAction("搜索", "magnifyingglass") { destination = .search }
-                            .accessibilityIdentifier("discover-search")
-                        discoveryAction("图片反搜", "photo") { destination = .reverseImage }
-                            .accessibilityIdentifier("reverse-image")
-                        discoveryAction("浏览历史", "clock") { presentedHistory = .all }
-                        discoveryAction("排行榜", "chart.bar") { destination = .rankings }
-                        discoveryAction("全部站点", "square.grid.2x2") { destination = .sites }
-                        discoveryAction("订阅", "bell") { destination = .subscriptions }
-                    }.padding(.vertical, 8)
-                    Section(header: Text(access.tr("继续看")).foregroundStyle(.primary)) {
-                        if history.isEmpty { Text(access.tr("没有继续阅读的作品")) }
+                    discoveryShortcuts
+                    Section(header: Text(access.tr("继续看")).font(.title3.bold()).textCase(nil).foregroundStyle(.primary)) {
+                        if history.isEmpty {
+                            HStack(spacing: ParkGap.m) {
+                                Image(systemName: "book.closed").accessibilityHidden(true)
+                                Text(access.tr("没有继续阅读的作品")).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(.subheadline).foregroundColor(ParkPalette.onSurfaceVariant(scheme)).frame(minHeight: 44)
+                        }
                         ForEach(history, id: \.libraryID) { work in
                             VStack(alignment: .leading, spacing: 8) {
                                 if let chapter = work.historyChapter,
                                    ["comic","novel","video","voice","bundle"].contains(work.media), work.contentDomain != "live" {
-                                    Button(work.title) { open(work, chapter) }
+                                    Button { open(work, chapter) } label: {
+                                        HStack(spacing: ParkGap.m) {
+                                            Image(systemName: ParkAspect.placeholderSymbol(mediaType: work.media, category: work.contentDomain))
+                                                .foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(work.title).font(.headline)
+                                                if let title = work.chapters.first(where: { $0.id == chapter })?.title,
+                                                   !title.isEmpty, title != work.title {
+                                                    Text(title).font(.subheadline).foregroundStyle(.secondary)
+                                                }
+                                            }.multilineTextAlignment(.leading)
+                                            Spacer(minLength: 0)
+                                            Image(systemName: "play.circle.fill").font(.title2)
+                                                .foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                                        }.frame(minHeight: 48).contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(ParkPressStyle())
                                 } else if work.downloaded, !work.invalidDownload, !work.chapters.isEmpty,
                                           ["comic","video","novel","bundle"].contains(work.media) {
                                     chapterDisclosure(work, session: nil)
@@ -995,6 +1115,7 @@ private extension LibraryDestination {
                     }
                 } else { downloadRows(filtered, session: session) }
             }
+            .parkFeedback(.selection, trigger: downloadSelection.selected.count, active: downloadSelection.selecting)
             .task(id: retry) {
                 do {
                     let current = try await session.downloadDisplayMode()
@@ -1018,11 +1139,14 @@ private extension LibraryDestination {
                     Button {
                         if selected { downloadSelection.selected.remove(work.libraryID) } else { downloadSelection.selected.insert(work.libraryID) }
                     } label: {
-                        Label(work.title, systemImage: selected ? "checkmark.circle.fill" : "circle")
+                        HStack(spacing: ParkGap.m) {
+                            ParkSelectionMark(selected: selected)
+                            Text(work.title).multilineTextAlignment(.leading)
+                        }
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ParkPressStyle())
                     .accessibilityLabel(Text(work.title))
                     .accessibilityAddTraits(selected ? [.isSelected] : [])
                 } else {
@@ -1049,15 +1173,22 @@ private extension LibraryDestination {
                                 }.buttonStyle(.plain)
                             }
                             if let status = DownloadSelection.statusLabel(work) {
-                                Text(access.tr(status)).font(.subheadline).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                                HStack(spacing: ParkGap.xs) {
+                                    Image(systemName: DownloadSelection.statusSymbol(work))
+                                        .accessibilityHidden(true)
+                                    Text(access.tr(status))
+                                }
+                                .font(.footnote).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .font(.headline)
+                        if !grid && !textSize.isAccessibilityCategory { downloadActions(work, session: session, compact: true) }
                         DownloadRemovalMenu(work: work, session: session, tr: access.tr)
                             .tint(.primary)
                     }
                     if !work.chapters.isEmpty { chapterDisclosure(work, session: session) }
-                    downloadActions(work, session: session)
+                    if grid || textSize.isAccessibilityCategory { downloadActions(work, session: session) }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
              .accessibilityElement(children: .contain)
@@ -1097,15 +1228,23 @@ private extension LibraryDestination {
         }
     }
 
-    @ViewBuilder private func downloadActions(_ work: LibraryWork, session: ProgressSession) -> some View {
+    @ViewBuilder private func downloadActions(_ work: LibraryWork, session: ProgressSession, compact: Bool = false) -> some View {
         if let state = work.downloadStatus, state != 3, !work.invalidDownload, work.pendingDeletion == nil {
             let resume = state == 2 || state == 4
             Button {
                 Task { await downloads.toggle(work, resume: resume, fallback: session) }
             } label: {
-                Label(access.tr(resume ? (state == 4 ? "重试" : "继续") : "暂停"),
-                      systemImage: state == 4 ? "arrow.clockwise" : (resume ? "play.fill" : "pause.fill"))
-                    .frame(minHeight: 44)
+                let text = access.tr(resume ? (state == 4 ? "重试" : "继续") : "暂停")
+                let symbol = state == 4 ? "arrow.clockwise" : (resume ? "play.fill" : "pause.fill")
+                if compact {
+                    Label(text, systemImage: symbol).labelStyle(.iconOnly)
+                        .font(.body.weight(.semibold))
+                        .frame(width: 36, height: 36)
+                        .background(Color.accentColor.opacity(0.12), in: Circle())
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                } else {
+                    Label(text, systemImage: symbol).frame(minHeight: 44)
+                }
             }
             .buttonStyle(.borderless).tint(.primary).accessibilityHint(Text(work.title))
             .accessibilityIdentifier("download-toggle:" + work.source + ":" + work.workId)
@@ -1142,7 +1281,8 @@ private extension LibraryDestination {
         } else if case .localTavern? = route.wrappedValue, let session = model.session {
             TavernLibraryPage(session: session, incognito: access.privacy?.incognito == true, tr: access.tr, back: back)
         } else if case .settings? = route.wrappedValue {
-            AppleSettingsPanel(access: access, session: model.session, scheduledBackupFailed: scheduledBackupFailed, back: back)
+            AppleSettingsPanel(access: access, session: model.session, scheduledBackupFailed: scheduledBackupFailed,
+                               showBack: showBack, back: back)
         } else if case .references(let domain, let sources)? = route.wrappedValue, let session = model.session,
                   let library = InstalledSources.library {
             ReferenceDirectory(session: session, library: library, domain: domain, sites: sources, locale: access.locale,
@@ -1532,7 +1672,7 @@ private enum PrivateComicMode {
 
     @ViewBuilder private func controls(in layout: ComicViewport) -> some View {
         VStack(spacing: 6) {
-            if controlsVisible { header }
+            if controlsVisible { header.transition(.opacity) }
             if modeError {
                 Button(tr("保存失败，请重试")) { modeError = false; settingsRevision += 1 }
                     .padding(10).comicControlSurface()
@@ -1545,7 +1685,7 @@ private enum PrivateComicMode {
             Spacer(minLength: 0)
             if count > 0 && !failed {
                 Group {
-                    if controlsVisible { footer }
+                    if controlsVisible { footer.transition(.opacity) }
                     else if appearance?.showPageNumber != false {
                         pageNumber.padding(.horizontal, 12).padding(.vertical, 5)
                             .background(.regularMaterial, in: Capsule()).allowsHitTesting(false)
@@ -1557,6 +1697,7 @@ private enum PrivateComicMode {
         }
         .buttonStyle(.plain)
         .padding(.vertical, 8)
+        .animation(reduceMotion || appearance?.animated == false ? nil : ParkMotion.settle, value: controlsVisible)
     }
 
     private func pageLabel(_ index: Int32) -> String {
@@ -2212,11 +2353,13 @@ private struct HomeRefresh: ViewModifier {
     }
 
     private var feedActions: some View {
-        HStack(spacing: ParkGap.m) {
-            TranslationControls(page: translation, tr: tr)
-                .labelStyle(.titleOnly)
-                .accessibilityIdentifier("discover-translation")
+        HStack(spacing: ParkGap.s) {
+            Text(tr("首页兴趣")).font(.title3.bold()).textCase(nil).foregroundColor(.primary)
             Spacer(minLength: 0)
+            TranslationControls(page: translation, tr: tr)
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("discover-translation")
             Button {
                 if !dataSaver { feedRevision += 1 }
                 attempt += 1
@@ -2232,14 +2375,13 @@ private struct HomeRefresh: ViewModifier {
     }
 
     var body: some View {
-        Section(header: Text(tr("首页兴趣")).foregroundStyle(.primary)) {
+        Section(header: feedActions) {
             if dataSaver {
                 Text(tr(savingMode.searchOnlySources
                     ? "主页和域页仅显示站点入口；站点页不自动加载作品，只响应搜索"
                     : "主页和域页仅显示站点入口，进入站点后再加载作品"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            feedActions
             Picker(tr("内容范围"), selection: Binding(get: { dimension }, set: { save(dimension: $0, media: media) })) {
                 Text(tr("全部")).tag("all")
                 Text(tr("二次元")).tag("twoD")
@@ -2291,10 +2433,11 @@ private struct HomeRefresh: ViewModifier {
                         VStack(alignment: .leading, spacing: 10) {
                             Button { open(site) } label: {
                                 HStack {
-                                    Text(site.name ?? site.key).font(.headline)
+                                    ParkSiteAvatar(name: site.name ?? site.key, brandColor: site.brandColor, size: 32)
+                                    Text(site.name ?? site.key).font(.body.weight(.medium))
                                     Spacer()
                                     Image(systemName: "chevron.forward").font(.caption)
-                                }.contentShape(Rectangle())
+                                }.frame(minHeight: 44).contentShape(Rectangle())
                             }.foregroundStyle(.primary).contextMenu {
                                 Button(tr("站点设置")) { optionsSite = site }
                                 visibilityButton(site)
@@ -2403,7 +2546,7 @@ private struct HomeRefresh: ViewModifier {
                                 RemoteText(original: work.title, dictionary: nil, session: session, library: library, locale: locale, page: translation)
                                     .font(.subheadline).lineLimit(3).multilineTextAlignment(.leading)
                             }.frame(width: textSize.isAccessibilityCategory ? 188 : 108)
-                        }.buttonStyle(.plain).disabled(!site.detail)
+                        }.buttonStyle(ParkPressStyle()).disabled(!site.detail)
                     }
                     // Keep the continuation trigger at the end of the horizontal
                     // shelf.  An onAppear outside this scroll view fires while the
@@ -3043,12 +3186,16 @@ private struct AppleSettingsForm<Content: View>: View {
     @ObservedObject var access: LibraryAccess
     let session: ProgressSession?
     let scheduledBackupFailed: Bool
+    let showBack: Bool
     let back: () -> Void
     private let allCategories = Set(appleCategoryOptions.map { $0.id })
     private var categories: Set<String> {
         guard let saved = access.privacy?.homeCategories, !saved.isEmpty else { return allCategories }
         return Set(saved)
     }
+    #if os(iOS)
+    @AppStorage(ParkFeedback.preference) private var hapticFeedback = true
+    #endif
     @State private var editProxy = false
     @State private var dictionaries = false
     @State private var searchTranslationSettings=false
@@ -3068,9 +3215,11 @@ private struct AppleSettingsForm<Content: View>: View {
 
     var body: some View {
         AppleSettingsForm {
-            HStack {
-                Button(access.tr("返回"), action: back)
-                Text(access.tr("应用设置")).font(.headline)
+            if showBack {
+                HStack {
+                    Button(access.tr("返回"), action: back)
+                    Text(access.tr("应用设置")).font(.headline)
+                }
             }
             Section(header: Text(access.tr("外观"))) {
                 Picker(access.tr("主题"), selection: Binding(get: { access.privacy?.themeMode ?? 0 }, set: { mode in
@@ -3090,6 +3239,10 @@ private struct AppleSettingsForm<Content: View>: View {
                             .tag(Optional(color))
                     }
                 }.pickerStyle(.menu).accessibilityIdentifier("settings-accent")
+                #if os(iOS)
+                Toggle(access.tr("触感反馈"), isOn: $hapticFeedback)
+                    .accessibilityIdentifier("settings-haptics")
+                #endif
             }
             #if os(macOS)
             Section {

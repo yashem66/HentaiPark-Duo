@@ -195,6 +195,16 @@ import UniformTypeIdentifiers
 @MainActor final class DownloadSelection: ObservableObject {
   static let stateLabels = ["等待下载", "下载中", "已暂停", "下载完成", "下载失败"]
 
+  static func statusSymbol(_ work: LibraryWork) -> String {
+    switch work.downloadStatus {
+    case 0: return "clock"
+    case 1: return "arrow.down.circle"
+    case 2: return "pause.circle"
+    case 3: return "checkmark.circle.fill"
+    default: return "exclamationmark.circle"
+    }
+  }
+
   static func statusLabel(_ work: LibraryWork) -> String? {
     guard let state = work.downloadStatus, stateLabels.indices.contains(Int(state)),
           !work.invalidDownload, work.pendingDeletion == nil else { return nil }
@@ -385,7 +395,7 @@ import UniformTypeIdentifiers
     if #available(iOS 17.0, *) {
       List {
         if selection.selecting {
-          Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(selectedWorks.count)))
+          ParkSelectionCount(count: selectedWorks.count, tr: tr)
             .accessibilityIdentifier("download-selection-count")
         } else if !activeFilters.isEmpty {
           HStack {

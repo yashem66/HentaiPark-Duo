@@ -113,11 +113,16 @@ enum InstalledSources {
             Button {
               searchOnly = false; chosen = site
             } label: {
-              VStack(alignment: .leading) {
-                Text(site.name ?? site.key)
-                if site.unavailable == true { Text(tr("站点加载失败，请重试")).font(.caption) }
-              }
-            }.contextMenu {
+              HStack(spacing: ParkGap.m) {
+                ParkSiteAvatar(name: site.name ?? site.key, brandColor: site.brandColor, size: 36)
+                VStack(alignment: .leading) {
+                  Text(site.name ?? site.key).font(.body.weight(.medium)).foregroundStyle(.primary)
+                  if site.unavailable == true { Text(tr("站点加载失败，请重试")).font(.caption) }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
+              }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(ParkPressStyle()).contextMenu {
               Button(tr("站点设置")) { options = site }
               if site.search == true { Button(tr("搜索")) { searchOnly = true; chosen = site } }
               Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !hidden.contains(site.key) }, set: { value in
@@ -765,6 +770,7 @@ enum SourceResultsMerge {
 
 @MainActor struct SourceResults: View {
   @Environment(\.dataSavingMode) private var savingMode
+  @Environment(\.dynamicTypeSize) private var textSize
   let session: ProgressSession
   let library: SourceLibrary
   let site: InstalledSite
@@ -776,6 +782,7 @@ enum SourceResultsMerge {
   var referenceDomain: String? = nil
   var startInSearch = false
   let close: () -> Void
+  @FocusState private var inputFocused: Bool
   @State private var filterSearch = false
   @State private var input = ""
   @State private var keyword = ""
@@ -837,28 +844,65 @@ enum SourceResultsMerge {
     return catalog?.feeds.first { $0.key == feed }?.options ?? []
   }
 
-  @ViewBuilder private var headerBar: some View {
-    HStack {
-      Button(tr("返回"), action: close)
-      Text(site.name ?? site.key).font(.headline)
+  private var headerBar: some View {
+    let album = site.album && catalog != nil && startingLink == nil && !awaitingSearch && (searching || feed != nil)
+    let shorts = site.category == "shortvideo" && site.nativeVideo && catalog != nil && !awaitingSearch
+    return HStack(spacing: 0) {
+      Button(action: close) {
+        Label(tr("返回"), systemImage: "chevron.backward").labelStyle(.iconOnly)
+          .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+      }
+      Text(site.name ?? site.key).font(.headline).lineLimit(2)
+        .frame(maxWidth: .infinity, alignment: .leading)
       TranslationControls(page: translationPage, tr: tr)
-      Button { refreshResults() } label: { Image(systemName: "arrow.clockwise") }
-        .accessibilityLabel(Text(tr("刷新")))
-        .accessibilityIdentifier("site-results-refresh")
-        .disabled(loading || awaitingSearch || (keyword.isEmpty && !filterSearch && startingLink == nil && feed == nil))
-      if catalog?.hasSettings == true { Button(tr("站点设置")) { showLogin = true } }
-      if site.album, catalog != nil, startingLink == nil, !awaitingSearch, searching || feed != nil {
-        Button(tr("相册")) { openAlbum() }
+        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+      Button { refreshResults() } label: {
+        Label(tr("刷新"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+          .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
       }
-      if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
-        Button(tr("短视频模式")) { shortStart = nil; showShorts = true }
-          .accessibilityIdentifier("short-range")
+      .accessibilityIdentifier("site-results-refresh")
+      .disabled(loading || awaitingSearch || (keyword.isEmpty && !filterSearch && startingLink == nil && feed == nil))
+      if catalog?.hasSettings == true || album || shorts {
+        Menu {
+          if album { Button(tr("相册")) { openAlbum() } }
+          if shorts {
+            Button(tr("短视频模式")) { shortStart = nil; showShorts = true }
+              .accessibilityIdentifier("short-range")
+          }
+          if catalog?.hasSettings == true { Button(tr("站点设置")) { showLogin = true } }
+        } label: {
+          Label(tr("更多"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+            .frame(minWidth: 44, minHeight: 44)
+        }
       }
+    }
+    .buttonStyle(.borderless).tint(.primary).padding(.horizontal, ParkGap.s)
+  }
+
+  @ViewBuilder private var siteSearchField: some View {
+    #if os(iOS)
+    if #available(iOS 17.0, *) {
+      ParkSearchField(query: $input, focus: $inputFocused, tr: tr, prefix: "site",
+                      disabled: searchOnly && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+        inputFocused = false
+        submit()
+      }
+    } else { legacySearchField }
+    #else
+    legacySearchField
+    #endif
+  }
+
+  private var legacySearchField: some View {
+    HStack {
+      TextField(tr("搜索"), text: $input).onSubmit(submit)
+        .accessibilityIdentifier("site-keyword")
+      Button(tr("搜索"), action: submit)
     }.padding(.horizontal)
   }
 
   @ViewBuilder private var controlsBar: some View {
-    HStack {
+    ParkFlowLayout {
       if !searching, let catalog, catalog.feeds.count > 1 {
         Menu {
           ForEach(catalog.feeds) { channel in
@@ -921,9 +965,13 @@ enum SourceResultsMerge {
           }
         }.pickerStyle(.menu)
       }
-      if visible.isEmpty {
-        Text(tr("暂无内容")).foregroundStyle(.secondary)
-      } else if referenceDomain != nil || site.browseLayout == "list" || site.mediaType == "novel" || site.mediaType == "article" {
+      let usesRows = referenceDomain != nil || site.browseLayout == "list" || site.mediaType == "novel" || site.mediaType == "article"
+      let columns = [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 220 : 138), spacing: ParkGap.m, alignment: .top)]
+      if visible.isEmpty && loading && !usesRows && !awaitingSearch {
+        ParkGridSkeleton(columns: columns,
+                         aspect: ParkAspect.defaultAspect(mediaType: site.mediaType, category: site.category),
+                         count: 4, liveMode: site.category == "live")
+      } else if usesRows {
         ForEach(visible) { item in
           ParkWorkRow(session: session, library: library, site: site, work: item, locale: locale, tr: tr,
             translationPage: translationPage,
@@ -931,9 +979,9 @@ enum SourceResultsMerge {
             onOpen: { selected = item },
             onBlocked: { works.removeAll { $0.id == item.id } })
         }
-      } else {
+      } else if !visible.isEmpty {
         let aspect = ParkAspect.batchAspect(for: visible, mediaType: site.mediaType, category: site.category)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 12)], spacing: 16) {
+        LazyVGrid(columns: columns, spacing: ParkGap.l) {
           ForEach(visible) { item in
             ParkWorkCard(session: session, library: library, site: site, work: item, aspect: aspect,
               locale: locale, tr: tr, translationPage: translationPage,
@@ -961,9 +1009,10 @@ enum SourceResultsMerge {
           attempt += 1
         }
       } else if visible.isEmpty {
-        Text(tr("暂无内容"))
+        ParkEmptyState(icon: "magnifyingglass", title: tr("暂无内容"))
       }
     }
+    .parkToastHost()
   }
 
   var body: some View {
@@ -981,16 +1030,17 @@ enum SourceResultsMerge {
         VStack(alignment: .leading) {
           headerBar
           if (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
-            HStack {
-              TextField(tr("搜索"), text: $input).onSubmit(submit)
-                .accessibilityIdentifier("site-keyword")
-              Button(tr("搜索"), action: submit)
-            }.padding(.horizontal)
+            siteSearchField
           }
           controlsBar
-          if let randomError { Text(tr(randomError)).font(.caption) }
+            .buttonStyle(.bordered).parkCapsuleBorder()
+            .padding(.horizontal, ParkGap.page)
+          if let randomError { Text(tr(randomError)).font(.caption).padding(.horizontal) }
           resultsList
         }
+        #if os(iOS)
+        .background(Color(uiColor: .systemGroupedBackground))
+        #endif
       }
     }
     .onChange(of:scope){_ in voiceForm="all";voiceLanguage="all"}
@@ -1384,6 +1434,10 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var saving = false
   @State private var saveFailed = false
   @State private var favoriteRevision = 0
+  @State private var savedFavorites = 0
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var textSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var showInteractions = false
   @State private var favoriteReadFailed = false
   @State private var cover: CGImage?
@@ -1441,6 +1495,7 @@ private enum DetailDestination: Hashable, Identifiable {
 
   private func changeFavorite(to favorite: Bool, checkSimilar: Bool, categories: [Int64]? = nil) {
     guard let detail, !saving else { return }
+    let previous = work?.favorite
     saving = true
     saveFailed = false
     Task { @MainActor in
@@ -1455,8 +1510,10 @@ private enum DetailDestination: Hashable, Identifiable {
           let folders = try await session.shelfCategories().map { FavoriteFolder(id: $0.id, name: $0.name) }
           if !folders.isEmpty { destination = .category(folders); return }
         }
-        self.work = try await session.openSiteWork(library, site: site, item: detail, incognito: incognito,
+        let saved = try await session.openSiteWork(library, site: site, item: detail, incognito: incognito,
           favorite: favorite, categories: categories)
+        if saved.favorite == favorite && previous != favorite { savedFavorites += 1 }
+        self.work = saved
         destination = nil
       } catch { if !Task.isCancelled { saveFailed = true } }
     }
@@ -1491,27 +1548,161 @@ private enum DetailDestination: Hashable, Identifiable {
     #endif
   }
 
+  private func headingText(_ detail: SiteWork) -> some View {
+    VStack(alignment: .leading, spacing: ParkGap.s) {
+      HStack(spacing: ParkGap.s) {
+        ParkSiteAvatar(name: site.name ?? site.key, brandColor: site.brandColor, size: 24)
+        Text(site.name ?? site.key).font(.subheadline.weight(.medium)).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+      }
+      remote(detail.title).font(.title.bold()).accessibilityAddTraits(.isHeader)
+      if let subtitle = detail.subtitle, !subtitle.isEmpty {
+        remote(subtitle).font(.body).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+      }
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func artwork(_ detail: SiteWork, aspect: CGFloat) -> some View {
+    // Keep the same slot when the image finishes loading, including on a retry.
+    Color.clear.aspectRatio(aspect, contentMode: .fit)
+      .background(.quaternary)
+      .overlay {
+        if let cover {
+          Image(decorative: cover, scale: 1).resizable().scaledToFit()
+            .blur(radius: blurCovers || detail.coverBlurred == true || preview?.coverBlurred == true ? 18 : 0)
+            .transition(.opacity)
+        } else if imageFailed {
+          Button { imageAttempt += 1 } label: {
+            Label(tr("重试"), systemImage: "arrow.clockwise")
+              .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+          }
+          .tint(.primary)
+        } else {
+          Image(systemName: ParkAspect.placeholderSymbol(mediaType: detail.mediaKind ?? site.mediaType, category: site.category))
+            .font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
+        }
+      }
+      .clipShape(RoundedRectangle(cornerRadius: ParkRadii.medium, style: .continuous))
+  }
+
+  @ViewBuilder private func detailHeading(_ detail: SiteWork) -> some View {
+    if let address = detail.cover ?? preview?.cover, !address.isEmpty {
+      let aspect = ParkAspect.itemAspect(for: detail, mediaType: site.mediaType, category: site.category)
+      if aspect < 1.15 && !textSize.isAccessibilitySize {
+        HStack(alignment: .center, spacing: ParkGap.l) {
+          artwork(detail, aspect: aspect).frame(width: 108)
+          headingText(detail)
+        }
+      } else {
+        artwork(detail, aspect: aspect).frame(maxWidth: .infinity, maxHeight: 260)
+        headingText(detail)
+      }
+    } else {
+      headingText(detail)
+    }
+  }
+
+  private func primaryAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Label(tr(title), systemImage: icon)
+        .font(.headline).multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, minHeight: 30)
+    }
+    .parkCapsuleBorder().controlSize(.large).parkPrimaryButton()
+  }
+
+  @ViewBuilder private func detailActions(_ detail: SiteWork, work: LibraryWork) -> some View {
+    if let first = work.chapters.first {
+      let resume = work.chapters.first { $0.id == resumedChapter }
+      primaryAction(work.media == "video" ? "播放" : resume == nil ? "开始阅读" : "继续阅读",
+                    icon: work.media == "video" ? "play.fill" : "book.fill") {
+        chapter = ChapterKey(source: site.key, workId: work.workId, chapterId: (resume ?? first).id)
+      }
+      .disabled(!progressReady)
+      .task(id: progressAttempt) {
+        progressReady = false
+        progressFailed = false
+        do {
+          let saved = try await session.lastReadChapter(source: site.key, work: work.workId)
+          try Task.checkCancellation()
+          resumedChapter = saved
+          progressReady = true
+        } catch { if !Task.isCancelled { progressFailed = true } }
+      }
+      if progressFailed { Button(tr("重试")) { progressAttempt += 1 } }
+    }
+    if work.media == "voice" {
+      let directory = detail.voiceRoot?.type == "directory"
+      primaryAction(directory ? "打开目录" : "播放", icon: directory ? "folder.fill" : "play.fill") {
+        browsingVoice = true
+      }
+    }
+    if work.contentDomain == "onlineGame" {
+      primaryAction("开始游戏", icon: "gamecontroller.fill") { playingGame = true }
+    }
+    ParkFlowLayout(spacing: ParkGap.s) {
+      Button {
+        changeFavorite(to: !work.favorite, checkSimilar: true)
+      } label: {
+        Label {
+          Text(tr(work.favorite ? "取消应用内收藏" : "应用内收藏"))
+        } icon: {
+          if saving { ProgressView().controlSize(.small) }
+          else if #available(iOS 17, macOS 14, *), !reduceMotion {
+            Image(systemName: work.favorite ? "heart.fill" : "heart")
+              .contentTransition(.symbolEffect(.replace))
+          } else { Image(systemName: work.favorite ? "heart.fill" : "heart") }
+        }
+      }
+      .disabled(saving || favoriteReadFailed)
+      .task(id: favoriteRevision) {
+        guard favoriteRevision > 0 else { return }
+        do {
+          let saved = try await session.isFavorite(source: work.source, work: work.workId)
+          try Task.checkCancellation()
+          self.work?.favorite = saved
+          favoriteReadFailed = false
+        } catch { if !Task.isCancelled { favoriteReadFailed = true } }
+      }
+      if !work.chapters.isEmpty && (work.media == "comic" || work.media == "novel" || work.media == "video" && site.nativeVideo) {
+        Button { downloadSheet = true } label: {
+          Label(tr("下载"), systemImage: "arrow.down.circle")
+        }
+        .sheet(isPresented: $downloadSheet) {
+          SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr)
+        }
+      }
+    }
+    .buttonStyle(.bordered).parkCapsuleBorder().controlSize(.large).tint(.primary)
+    .font(.subheadline.weight(.semibold))
+    if favoriteReadFailed { Button(tr("重试")) { favoriteRevision += 1 } }
+    if saveFailed { Label(tr("保存失败，请重试"), systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+  }
+
   private var detailBody: some View {
     VStack(alignment: .leading) {
       if searchRequest == nil {
         HStack {
-          Button(tr("返回"), action: close)
+          Button(action: close) {
+            Label(tr("返回"), systemImage: "chevron.backward").labelStyle(.iconOnly)
+              .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+          }
+          Text(tr("作品详情")).font(.headline)
           Spacer()
           TranslationControls(page: translationPage, tr: tr)
-        }.padding(.horizontal)
+            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+        }.buttonStyle(.borderless).tint(.primary).padding(.horizontal, ParkGap.s)
       }
       if let detail {
         ScrollView {
-          VStack(alignment: .leading, spacing: 12) {
-            remote(detail.title).font(.title)
-            if let subtitle = detail.subtitle { remote(subtitle) }
-            if let cover {
-              Image(decorative: cover, scale: 1).resizable().scaledToFit().frame(maxHeight: 360)
-                .blur(radius: blurCovers ? 18 : 0).clipped()
-            } else if imageFailed {
-              Button(tr("重试")) { imageAttempt += 1 }
+          VStack(alignment: .leading, spacing: ParkGap.l) {
+            detailHeading(detail)
+            if let work { detailActions(detail, work: work) }
+            if let description = detail.description, !description.isEmpty {
+              remote(description).font(.body).lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            if let description = detail.description { remote(description) }
             if !detail.variants.isEmpty || detail.workCode?.isEmpty == false {
               Text(tr("其他版本")).font(.headline)
               ForEach(detail.variants) { variant in
@@ -1552,23 +1743,6 @@ private enum DetailDestination: Hashable, Identifiable {
                 blocks: article, tr: tr, select: { selectedBlock = $0 })
             }
             if let work {
-              if let first = work.chapters.first {
-                let resume = work.chapters.first { $0.id == resumedChapter }
-                Button(tr(work.media == "video" ? "播放" : resume == nil ? "开始阅读" : "继续阅读")) {
-                  chapter = ChapterKey(source: site.key, workId: work.workId, chapterId: (resume ?? first).id)
-                }.disabled(!progressReady)
-                .task(id: progressAttempt) {
-                  progressReady = false
-                  progressFailed = false
-                  do {
-                    let saved = try await session.lastReadChapter(source: site.key, work: work.workId)
-                    try Task.checkCancellation()
-                    resumedChapter = saved
-                    progressReady = true
-                  } catch { if !Task.isCancelled { progressFailed = true } }
-                }
-                if progressFailed { Button(tr("重试")) { progressAttempt += 1 } }
-              }
               if work.media == "tavern" {
                 TavernResourceActions(session: session, library: library, site: site.key, item: detail, tr: tr)
                   .id(work.libraryID)
@@ -1589,34 +1763,6 @@ private enum DetailDestination: Hashable, Identifiable {
                   .sheet(isPresented: $showInteractions) {
                     HistorySiteInteractions(work: work, session: session, library: library, tr: tr)
                   }
-              }
-              Button(tr(work.favorite ? "取消应用内收藏" : "应用内收藏")) {
-                changeFavorite(to: !work.favorite, checkSimilar: true)
-              }.disabled(saving || favoriteReadFailed)
-              .task(id: favoriteRevision) {
-                guard favoriteRevision > 0 else { return }
-                do {
-                  let saved = try await session.isFavorite(source: work.source, work: work.workId)
-                  try Task.checkCancellation()
-                  self.work?.favorite = saved
-                  favoriteReadFailed = false
-                } catch { if !Task.isCancelled { favoriteReadFailed = true } }
-              }
-              if favoriteReadFailed { Button(tr("重试")) { favoriteRevision += 1 } }
-              if saveFailed { Text(tr("保存失败，请重试")) }
-                if !work.chapters.isEmpty && (work.media == "comic" || work.media == "novel" || work.media == "video" && site.nativeVideo) {
-                  Button(tr("下载")) { downloadSheet = true }
-                    .sheet(isPresented: $downloadSheet) {
-                      SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr)
-                    }
-                }
-              if work.media == "voice" {
-                Button(tr(detail.voiceRoot?.type == "directory" ? "打开目录" : "播放")) {
-                  browsingVoice = true
-                }
-              }
-              if work.contentDomain == "onlineGame" && work.media == "game" {
-                Button(tr("开始游戏")) { playingGame = true }
               }
               if site.gameResources {
                 Button(tr("查看游戏资源")) { browsingGameResources = true }
@@ -1678,8 +1824,13 @@ private enum DetailDestination: Hashable, Identifiable {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .related,
                 locale: locale, incognito: incognito, tr: tr, select: { relatedWork = $0 })
             }
-          }.frame(maxWidth: .infinity, alignment: .leading).padding()
+          }
+          .frame(maxWidth: 740, alignment: .leading)
+          .padding(.horizontal, ParkGap.page)
+          .padding(.vertical, ParkGap.l)
+          .frame(maxWidth: .infinity)
         }
+        .parkFeedback(.success, trigger: savedFavorites)
         .task(id: "\(site.key)/\(locale)/\(dictionaryRevision)") {
           let result = try? await session.tagDictionary(source: site.key, locale: locale)
           if !Task.isCancelled { dictionary = result }
@@ -1688,21 +1839,23 @@ private enum DetailDestination: Hashable, Identifiable {
           if notification.object as? TagPackKey == TagPackKey(source: site.key, locale: locale) { dictionaryRevision += 1 }
         }
         .task(id: imageAttempt) {
-          guard let url = detail.cover ?? preview?.cover, !url.isEmpty else { return }
+          guard cover == nil, let url = detail.cover ?? preview?.cover, !url.isEmpty else { return }
           imageFailed = false
           do {
             let asset = try await session.siteImage(library, site: site.key, address: url)
             let pixels = try await decodedPage(asset, maxSize: 1200)
             try Task.checkCancellation()
-            cover = pixels
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { cover = pixels }
           } catch { if !Task.isCancelled { imageFailed = true } }
         }
       } else if let problem {
-        Text(tr(problem))
-              if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
-        Button(tr("重试")) { attempt += 1 }
+        ScrollView {
+          ParkEmptyState(icon: "exclamationmark.circle", title: tr(problem))
+          if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true }.parkPrimaryButton() }
+          Button(tr("重试")) { attempt += 1 }.buttonStyle(.bordered).controlSize(.large)
+        }
       } else {
-        ProgressView()
+        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }.sheet(item: $destination) { target in
       switch target {

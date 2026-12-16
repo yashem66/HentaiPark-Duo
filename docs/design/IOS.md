@@ -59,7 +59,7 @@ Apple 将 Duo 定义为能连续调整布局的 iPhone。外屏和内屏共用�
 
 ### 搜索与弹层
 
-- 聚合搜索先在发现路径内试用 `.searchable`，站点内搜索、收藏过滤分别保留范围。输入草稿、已提交关键词、联想、历史和结果分离。中文组词不自动提交，取消联想不清空已有结果，切换站点不混入旧请求。若系统搜索无法保留输入语义，先保留现有输入实现并迁出挤在同一行的返回、范围和筛选按钮。只有当全局搜索确实是独立一级任务时，再考虑搜索角色标签。[Search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields)
+- 发现页的搜索入口优先于其他快捷操作，图片反搜保持独立。聚合搜索和站点内搜索使用相同的输入与提交方式，各自保留范围。进入搜索页时保留标签和站点选择的可达性，点输入框后再打开键盘。清除输入只改草稿，键盘「完成」只收起键盘，按「搜索」才提交。中文组词、取消联想不替换已有结果。收藏过滤只匹配本地书库。[Search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields)
 - 短任务如筛选、排序、阅读设置用系统菜单或 Sheet。关闭、取消、完成含义清晰，可拖动关闭时保护未保存修改。外屏 Sheet 默认可使用竖栏。内屏居中或前侧一般为横栏，靠后侧时可竖排。优先默认呈现，单一关闭项且内容被挤压时才评估 `toolbarVerticalBehavior(.disabled)`。较长表单允许滚动和展开，键盘不盖住当前输入或确认动作。[Sheets](https://developer.apple.com/design/human-interface-guidelines/sheets) · [Duo 呈现规则](https://developer.apple.com/documentation/technologyoverviews/preparing-your-app-for-iphone-duo)
 
 ## Liquid Glass 如何选
@@ -78,6 +78,11 @@ Apple 将 Duo 定义为能连续调整布局的 iPhone。外屏和内屏共用�
 **自定义实现顺序**。先给按钮完整语义和命中区，再设布局、内边距、形状，最后用 `glassEffect(_:in:)`。确实可触摸的自定义控件才用 `.interactive()`。形状优先系统按钮、胶囊或与容器同心的 `ConcentricRectangle`。控制容器间距决定是否融合，显隐变形有对应关系时才引入 `glassEffectID(_:in:)` 和稳定命名空间。自定义固定栏优先试 `safeAreaBar`，仅补系统未覆盖的滚动边缘效果。不要为每个网格单元创建玻璃容器。[Applying Liquid Glass to custom views](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)
 
 **主题与动效**。保持系统栏默认单色。品牌色用于关键选择或主操作，站点色局限在来源识别。系统外观、玻璃色调、降低透明度、增强对比度和减弱动态效果都要单独试。自绘层需要可读的实色回退，减少装饰变形、视差与循环闪动，保留明确的状态变化。图标可另用 Icon Composer 校验默认、深色、透明和着色外观，交由系统渲染折射和光影。图标更新独立于导航迁移。[Apple 设计资源](https://developer.apple.com/design/resources/) · [WWDC26 的系统外观更新](https://developer.apple.com/videos/play/wwdc2026/269/)
+
+### 动效与触感
+
+- 只动发生变化的元素。按下卡片时局部缩小，抬手或拖走时平滑复位。批选只更新勾选和计数，阅读控制层的显隐不能带动正文排版。封面先占好位置，新图片解码后淡入，缓存命中直接显示。开启「减弱动态效果」后保留明暗、符号和文本反馈。[Motion](https://developer.apple.com/design/human-interface-guidelines/motion)
+- 触感随用户动作的结果触发。批选变化用选择反馈，应用内收藏或屏蔽保存成功后用成功反馈。打开确认框、取消、保存失败、自动刷新、换屏和恢复状态不应产生成功触感。已有系统反馈的开关和菜单无需再加一次。关闭应用触感后仍应看得见选择、保存结果和撤销入口。[Playing haptics](https://developer.apple.com/design/human-interface-guidelines/playing-haptics)
 
 ## 各页面要保留什么
 

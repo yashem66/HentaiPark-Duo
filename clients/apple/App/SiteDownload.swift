@@ -115,22 +115,58 @@ import SwiftUI
 
   private var rows: [OfflineChapter] { descending ? Array(work.chapters.reversed()) : work.chapters }
 
+  private var chapterTools: some View {
+    HStack(spacing: ParkGap.s) {
+      Button { descending.toggle() } label: {
+        Label(tr(descending ? "倒序" : "正序"), systemImage: descending ? "arrow.down" : "arrow.up")
+          .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+      }
+      Button { choose([]) } label: {
+        Label(tr("管理章节"), systemImage: "checklist")
+          .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+      }
+    }
+    .font(.subheadline.weight(.medium))
+    .buttonStyle(.borderless).tint(.primary)
+  }
 
   var body: some View {
     if !work.chapters.isEmpty {
-      LazyVStack(alignment: .leading, spacing: 8) {
-        HStack {
-          Button(tr(descending ? "倒序" : "正序")) { descending.toggle() }
-          Button(tr("管理章节")) { choose([]) }
+      LazyVStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: ParkGap.s) {
+          Text(tr("章节 · {count}{unread}")
+            .replacingOccurrences(of: "{count}", with: String(work.chapters.count))
+            .replacingOccurrences(of: "{unread}", with: ""))
+            .font(.headline).accessibilityAddTraits(.isHeader)
+            .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+          Spacer(minLength: 0)
+          if #available(iOS 16, macOS 13, *) {
+            ViewThatFits(in: .horizontal) {
+              chapterTools.fixedSize()
+              chapterTools.labelStyle(.iconOnly)
+            }
+          } else {
+            chapterTools.labelStyle(.iconOnly)
+          }
         }
         if loadFailed { Button(tr("重试")) { revision += 1 } }
         ForEach(rows, id: \.id) { row in
+          Divider()
           Button { open(row) } label: {
-            HStack {
-              Text(row.title)
-              if readIDs.contains(row.id) { Image(systemName: "checkmark").accessibilityLabel(tr("已读")) }
+            HStack(spacing: ParkGap.s) {
+              Text(row.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+              Spacer(minLength: 0)
+              if readIDs.contains(row.id) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint).accessibilityLabel(tr("已读"))
+              }
+              Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             }
-          }.contextMenu {
+            .padding(.vertical, ParkGap.s)
+            .frame(minHeight: 50).contentShape(Rectangle())
+          }
+          .buttonStyle(ParkPressStyle())
+          .contextMenu {
             Button(tr("管理章节")) { choose([row.id]) }
           }
         }

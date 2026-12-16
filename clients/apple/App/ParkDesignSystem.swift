@@ -59,82 +59,202 @@ enum ParkPalette {
     }
 
     static func card(_ scheme: ColorScheme) -> Color {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #else
         Color(parkRGB: scheme == .dark ? 0x1E1D1A : 0xFFFFFF)
+        #endif
     }
 
     static func surfaceHigh(_ scheme: ColorScheme) -> Color {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemFill)
+        #else
         Color(parkRGB: scheme == .dark ? 0x272522 : 0xE4E1DA)
+        #endif
     }
 
     static func surfaceHighest(_ scheme: ColorScheme) -> Color {
+        #if os(iOS)
+        Color(uiColor: .tertiarySystemFill)
+        #else
         Color(parkRGB: scheme == .dark ? 0x312F2B : 0xDCD8D0)
+        #endif
     }
 
     static func onSurface(_ scheme: ColorScheme) -> Color {
+        #if os(iOS)
+        .primary
+        #else
         Color(parkRGB: scheme == .dark ? 0xECE9E3 : 0x1F1E1C)
+        #endif
     }
 
     static func onSurfaceVariant(_ scheme: ColorScheme) -> Color {
+        #if os(iOS)
+        // Secondary text must also work on grouped rows and the tinted sidebar.
+        Color(uiColor: UIColor { traits in
+            UIColor.label.withAlphaComponent(traits.accessibilityContrast == .high ? 1 : 0.72)
+        })
+        #else
         Color(parkRGB: scheme == .dark ? 0xA39E94 : 0x625E57)
+        #endif
     }
 
     static func outlineVariant(_ scheme: ColorScheme) -> Color {
+        #if os(iOS)
+        Color(uiColor: .separator)
+        #else
         Color(parkRGB: scheme == .dark ? 0x34322E : 0xE0DCD4)
+        #endif
     }
 
     static func defaultAccent(_ scheme: ColorScheme) -> Color {
         Color(parkRGB: scheme == .dark ? 0xD97757 : 0xC96442)
     }
 
-    static func brandColor(_ hex: String?, fallback: Color = .accentColor) -> Color {
-        Color(parkHex: hex) ?? fallback
-    }
+    static let avatarFallback = Color(parkRGB: 0x3555A6)
 
     static func contrastingForeground(for hex: String?) -> Color {
         guard let raw = hex?.trimmingCharacters(in: .whitespacesAndNewlines) else { return .white }
         let cleaned = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
         guard cleaned.count == 6 || cleaned.count == 8, let value = UInt32(cleaned, radix: 16) else { return .white }
-        let r = Double((value >> 16) & 255) / 255
-        let g = Double((value >> 8) & 255) / 255
-        let b = Double(value & 255) / 255
-        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        return luminance > 0.62 ? Color(parkRGB: 0x1F1E1C) : .white
+        func linear(_ byte: UInt32) -> Double {
+            let value = Double(byte & 255) / 255
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(value >> 16) + 0.7152 * linear(value >> 8) + 0.0722 * linear(value)
+        return luminance > 0.179 ? .black : .white
     }
 
     static let scrim = Color.black.opacity(0.64)
     static let controlScrim = Color.black.opacity(0.45)
 }
 
-// MARK: - Haptics
+// MARK: - Interaction
 
-@MainActor enum ParkHaptics {
-    static func selection() {
+enum ParkMotion {
+    static var settle: Animation {
+        if #available(iOS 17, macOS 14, *) { return .smooth(duration: 0.24) }
+        return .easeOut(duration: 0.2)
+    }
+}
+
+/// Scoped to the pressed label, never the surrounding scroll view or navigation stack.
+struct ParkPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
+            .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.72 : 1)
+            .animation(reduceMotion ? nil : configuration.isPressed ? .easeOut(duration: 0.09) : ParkMotion.settle,
+                       value: configuration.isPressed)
+    }
+}
+
+enum ParkFeedback {
+    case selection, success
+    static let preference = "park.hapticFeedback"
+}
+
+private struct ParkFeedbackModifier<Value: Equatable>: ViewModifier {
+    let kind: ParkFeedback
+    let trigger: Value
+    let active: Bool
+    #if os(iOS)
+    @AppStorage(ParkFeedback.preference) private var enabled = true
+    @Environment(\.privacyObscured) private var obscured
+    @Environment(\.scenePhase) private var phase
+    private var allowed: Bool { enabled && active && !obscured && phase == .active }
+    #endif
+
+    @ViewBuilder func body(content: Content) -> some View {
         #if os(iOS)
-        let generator = UISelectionFeedbackGenerator()
-        generator.selectionChanged()
+        if #available(iOS 17, *) {
+            content.sensoryFeedback(kind == .selection ? .selection : .success, trigger: trigger) { _, _ in allowed }
+        } else {
+            content.onChange(of: trigger) { _ in
+                guard allowed else { return }
+                switch kind {
+                case .selection: UISelectionFeedbackGenerator().selectionChanged()
+                case .success: UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
+            }
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+extension View {
+    func parkFeedback<Value: Equatable>(_ kind: ParkFeedback, trigger: Value, active: Bool = true) -> some View {
+        modifier(ParkFeedbackModifier(kind: kind, trigger: trigger, active: active))
+    }
+
+    @ViewBuilder func parkCapsuleBorder() -> some View {
+        #if os(iOS)
+        buttonBorderShape(.capsule)
+        #else
+        self
         #endif
     }
 
-    static func light() {
-        #if os(iOS)
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
+    @ViewBuilder func parkPrimaryButton(floating: Bool = false) -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            // Glass belongs on the controls above the list. Use a solid fill within content.
+            let tint = Color.accentColor.mix(with: .black, by: 0.21)
+            if floating { buttonStyle(.glassProminent).tint(tint) }
+            else { buttonStyle(.borderedProminent).tint(tint) }
+        } else { buttonStyle(.borderedProminent) }
+        #else
+        buttonStyle(.borderedProminent)
         #endif
     }
+}
 
-    static func medium() {
-        #if os(iOS)
-        let generator = UIImpactFeedbackGenerator(style: .medium)
-        generator.impactOccurred()
-        #endif
+struct ParkSelectionCount: View {
+    let count: Int
+    let tr: (String) -> String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @ViewBuilder var body: some View {
+        let text = Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(count)))
+            .font(.headline.monospacedDigit())
+        if #available(iOS 17, macOS 14, *) {
+            text.contentTransition(reduceMotion ? .identity : .numericText(value: Double(count)))
+                .animation(reduceMotion ? nil : ParkMotion.settle, value: count)
+        } else { text }
+    }
+}
+
+struct ParkSelectionMark: View {
+    let selected: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Image(systemName: "circle").foregroundStyle(.secondary)
+            if selected {
+                Image(systemName: "checkmark.circle.fill")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, Color.accentColor)
+                    .transition(reduceMotion ? .identity : .scale(scale: 0.7).combined(with: .opacity))
+            }
+        }
+        .font(.title3)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .animation(reduceMotion ? nil : ParkMotion.settle, value: selected)
+        .accessibilityHidden(true)
     }
 }
 
 // MARK: - Toast System
 
 @MainActor final class ParkToastCenter: ObservableObject {
-    static let shared = ParkToastCenter()
-
     struct ToastItem: Identifiable {
         let id = UUID()
         let message: String
@@ -143,13 +263,20 @@ enum ParkPalette {
     }
 
     @Published private(set) var current: ToastItem?
+    @Published private(set) var completed = 0
     private var dismissTask: Task<Void, Never>?
 
-    func show(_ message: String, actionTitle: String? = nil, action: (() -> Void)? = nil) {
+    func show(_ message: String, success: Bool = false, actionTitle: String? = nil, action: (() -> Void)? = nil) {
         dismissTask?.cancel()
         let item = ToastItem(message: message, actionTitle: actionTitle, action: action)
         current = item
-        let duration: UInt64 = actionTitle == nil ? 2_800_000_000 : 4_200_000_000
+        if success { completed += 1 }
+        #if os(iOS)
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
+        #endif
+        let duration: UInt64 = actionTitle == nil ? 2_800_000_000 : 6_000_000_000
         dismissTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: duration) } catch { return }
             guard let self, self.current?.id == item.id else { return }
@@ -165,22 +292,25 @@ enum ParkPalette {
 }
 
 @MainActor struct ParkToastHost: ViewModifier {
-    @ObservedObject private var center = ParkToastCenter.shared
+    @StateObject private var center = ParkToastCenter()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .bottom) {
-            if let item = center.current {
-                ParkToastBanner(item: item, scheme: scheme) {
-                    center.dismiss()
+        content.environmentObject(center).overlay(alignment: .bottom) {
+            ZStack {
+                if let item = center.current {
+                    ParkToastBanner(item: item, scheme: scheme) { center.dismiss() }
+                        .id(item.id)
+                        .padding(.horizontal, ParkGap.page)
+                        .padding(.bottom, ParkGap.l)
+                        .transition(reduceMotion ? .identity : .offset(y: 10).combined(with: .opacity))
                 }
-                .padding(.horizontal, ParkGap.page)
-                .padding(.bottom, ParkGap.l)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
+            .animation(reduceMotion ? nil : ParkMotion.settle, value: center.current?.id)
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: center.current?.id)
+        .parkFeedback(.success, trigger: center.completed)
+        .onDisappear { center.dismiss() }
     }
 }
 
@@ -194,7 +324,7 @@ enum ParkPalette {
             Text(item.message)
                 .font(.subheadline)
                 .foregroundColor(ParkPalette.onSurface(scheme))
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             if let title = item.actionTitle, let action = item.action {
                 Spacer(minLength: 4)
                 Button {
@@ -203,16 +333,17 @@ enum ParkPalette {
                 } label: {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.accentColor)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
             }
         }
         .padding(.horizontal, ParkGap.l)
-        .padding(.vertical, 11)
+        .padding(.vertical, item.actionTitle == nil ? 12 : 2)
         .background(
             RoundedRectangle(cornerRadius: ParkRadii.medium, style: .continuous)
-                .fill(scheme == .dark ? ParkPalette.surfaceHigh(.dark) : Color.white)
+                .fill(ParkPalette.card(scheme))
                 .shadow(color: Color.black.opacity(scheme == .dark ? 0.45 : 0.14), radius: 12, x: 0, y: 4)
         )
         .overlay(
@@ -390,8 +521,6 @@ enum ParkAspect {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pixels: CGImage?
-    @State private var fromCache = false
-    @State private var appeared = false
 
     private var shouldBlur: Bool { globalBlur || coverBlurred }
 
@@ -406,18 +535,13 @@ enum ParkAspect {
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .blur(radius: shouldBlur ? 16 : 0)
-                            .opacity(fromCache || appeared || reduceMotion ? 1 : 0)
-                            .onAppear {
-                                if !fromCache && !appeared {
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
-                                        appeared = true
-                                    }
-                                }
-                            }
+                            .transition(reduceMotion ? .identity : .opacity)
                     } else {
                         Image(systemName: placeholder)
-                            .font(.system(size: 22, weight: .regular))
-                            .foregroundColor(ParkPalette.onSurfaceVariant(scheme).opacity(0.65))
+                            .font(.title2)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
                     }
                 }
             }
@@ -493,14 +617,11 @@ enum ParkAspect {
             )
             .accessibilityHidden(true)
             .task(id: source + "|" + address) {
-                appeared = false
                 guard !address.isEmpty else { pixels = nil; return }
                 if let cached = ParkCoverCache.shared.image(source: source, address: address) {
-                    fromCache = true
                     pixels = cached
                     return
                 }
-                fromCache = false
                 pixels = nil
                 guard let library = InstalledSources.library else { return }
                 do {
@@ -508,24 +629,8 @@ enum ParkAspect {
                     let decoded = try await decodedPage(asset, maxSize: maxDecodeSize)
                     try Task.checkCancellation()
                     ParkCoverCache.shared.store(decoded, source: source, address: address)
-                    pixels = decoded
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { pixels = decoded }
                 } catch { }
-            }
-    }
-}
-
-@MainActor struct ParkSkeletonPulse: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dim = false
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(reduceMotion ? 0.65 : (dim ? 0.42 : 0.88))
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    dim = true
-                }
             }
     }
 }
@@ -560,7 +665,7 @@ enum ParkAspect {
             }
             .padding(.horizontal, ParkGap.page)
         }
-        .modifier(ParkSkeletonPulse())
+        .opacity(0.65)
         .accessibilityHidden(true)
     }
 }
@@ -592,7 +697,7 @@ enum ParkAspect {
                 }
             }
         }
-        .modifier(ParkSkeletonPulse())
+        .opacity(0.65)
         .accessibilityHidden(true)
     }
 }
@@ -616,7 +721,7 @@ enum ParkAspect {
             .frame(width: size, height: size)
             .background(
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                    .fill(ParkPalette.brandColor(brandColor))
+                    .fill(Color(parkHex: brandColor) ?? ParkPalette.avatarFallback)
             )
             .accessibilityHidden(true)
     }
@@ -630,29 +735,29 @@ enum ParkAspect {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        Button {
-            ParkHaptics.selection()
-            action()
-        } label: {
+        Button(action: action) {
             HStack(spacing: 5) {
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
                 if let icon {
                     Image(systemName: icon)
                         .font(.caption.weight(.medium))
                 }
                 Text(label)
                     .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
             }
             .foregroundColor(selected ? .accentColor : ParkPalette.onSurface(scheme))
             .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .frame(minHeight: 34)
             .background(
                 Capsule()
                     .fill(selected ? Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14) : ParkPalette.surfaceHigh(scheme))
             )
-            .contentShape(Capsule())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ParkPressStyle())
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
@@ -668,13 +773,14 @@ enum ParkAspect {
     var body: some View {
         VStack(spacing: ParkGap.m) {
             Image(systemName: icon)
-                .font(.system(size: 28, weight: .regular))
+                .font(.largeTitle)
+                .symbolRenderingMode(.hierarchical)
                 .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
                 .frame(width: 60, height: 60)
                 .background(Circle().fill(ParkPalette.surfaceHigh(scheme)))
                 .accessibilityHidden(true)
             Text(title)
-                .font(.system(.headline, design: .serif).weight(.semibold))
+                .font(.headline)
                 .foregroundColor(ParkPalette.onSurface(scheme))
                 .multilineTextAlignment(.center)
             if let detail, !detail.isEmpty {
@@ -778,7 +884,7 @@ struct ParkNativeFlowLayout: Layout {
         var totalWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil))
             if x > 0 && x + size.width > maxWidth {
                 x = 0
                 y += rowHeight + lineSpacing
@@ -797,7 +903,7 @@ struct ParkNativeFlowLayout: Layout {
         var rowHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
             if x > bounds.minX && x + size.width > bounds.maxX {
                 x = bounds.minX
                 y += rowHeight + lineSpacing
@@ -821,12 +927,7 @@ struct ParkFlowLayout<Content: View>: View {
                 content()
             }
         } else {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 84), spacing: spacing, alignment: .leading)],
-                alignment: .leading,
-                spacing: lineSpacing,
-                content: content
-            )
+            VStack(alignment: .leading, spacing: lineSpacing, content: content)
         }
     }
 }
@@ -870,6 +971,7 @@ enum ParkWorkMetadata {
     var onBlocked: (() -> Void)? = nil
     var extraShortVideo: (() -> Void)? = nil
 
+    @EnvironmentObject private var toasts: ParkToastCenter
     @State private var choosingAuthor = false
     @State private var choosingCategory = false
 
@@ -953,21 +1055,22 @@ enum ParkWorkMetadata {
         Task {
             do {
                 let undo = try await session.changeSiteWorkFavorite(library, site: site, item: work, favorite: next)
-                ParkHaptics.light()
                 onFavoriteChanged?(next)
-                ParkToastCenter.shared.show(
-                    tr(next ? "已收藏" : "已取消收藏"),
+                toasts.show(
+                    tr(next ? "已收藏" : "已取消收藏"), success: true,
                     actionTitle: tr("撤销")
                 ) {
                     Task {
                         if (try? await session.undoFavoriteChange(undo)) == true {
-                            ParkHaptics.selection()
                             onFavoriteChanged?(!next)
+                            toasts.show(tr(next ? "已取消收藏" : "已收藏"), success: true)
+                        } else {
+                            toasts.show(tr("保存失败，请重试"))
                         }
                     }
                 }
             } catch {
-                ParkToastCenter.shared.show(tr("保存失败，请重试"))
+                toasts.show(tr("保存失败，请重试"))
             }
         }
     }
@@ -976,11 +1079,10 @@ enum ParkWorkMetadata {
         Task {
             do {
                 try await session.blockSiteWork(source: site.key, workId: work.id, title: work.title, author: author)
-                ParkHaptics.light()
                 onBlocked?()
-                ParkToastCenter.shared.show(tr("内容已屏蔽"))
+                toasts.show(tr("内容已屏蔽"), success: true)
             } catch {
-                ParkToastCenter.shared.show(tr("保存失败，请重试"))
+                toasts.show(tr("保存失败，请重试"))
             }
         }
     }
@@ -1005,6 +1107,7 @@ enum ParkWorkMetadata {
 
     @Environment(\.colorScheme) private var scheme
     @State private var localFavorite: Bool?
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private var favoriteActive: Bool { localFavorite ?? status?.favorite ?? false }
     private var progressFraction: Double? {
@@ -1042,9 +1145,9 @@ enum ParkWorkMetadata {
                                 Text(work.title)
                             }
                         }
-                        .font(.system(.subheadline, design: .serif).weight(.medium))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundColor(ParkPalette.onSurface(scheme))
-                        .lineLimit(2)
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 2)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, minHeight: 36, alignment: .topLeading)
 
@@ -1060,7 +1163,7 @@ enum ParkWorkMetadata {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ParkPressStyle())
         .modifier(ParkWorkContextMenu(
             session: session, library: library, site: site, work: work,
             isFavorite: favoriteActive, tr: tr, openDetail: onOpen,
@@ -1088,6 +1191,7 @@ enum ParkWorkMetadata {
 
     @Environment(\.colorScheme) private var scheme
     @State private var localFavorite: Bool?
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private var favoriteActive: Bool { localFavorite ?? status?.favorite ?? false }
     private var showCover: Bool {
@@ -1137,9 +1241,9 @@ enum ParkWorkMetadata {
                                 Text(work.title)
                             }
                         }
-                        .font(.system(.body, design: .serif).weight(.medium))
+                        .font(.body.weight(.semibold))
                         .foregroundColor(ParkPalette.onSurface(scheme))
-                        .lineLimit(2)
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 2)
                         .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                         if favoriteActive && !showCover {
@@ -1196,7 +1300,7 @@ enum ParkWorkMetadata {
             .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ParkPressStyle())
         .modifier(ParkWorkContextMenu(
             session: session, library: library, site: site, work: work,
             isFavorite: favoriteActive, tr: tr, openDetail: onOpen,

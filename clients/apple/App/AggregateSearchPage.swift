@@ -5,6 +5,7 @@ import SwiftUI
 // stream (including its pagination cursors) alive for the lifetime of that task.
 @MainActor private final class SearchResults: ObservableObject {
   @Published private(set) var rows: [SiteSearchSection] = []
+  private(set) var receivedSnapshot = false
   private(set) var batch: AggregateSearch?
   private var consumer: Task<Void, Never>?
 
@@ -14,6 +15,7 @@ import SwiftUI
       if !Task.isCancelled { await next.start() }
       for await snapshot in next.updates {
         guard !Task.isCancelled, self?.batch === next else { break }
+        self?.receivedSnapshot = true
         self?.rows = snapshot
       }
       await next.close()
@@ -24,11 +26,78 @@ import SwiftUI
     consumer?.cancel()
     consumer = nil
     batch = nil
+    receivedSnapshot = false
     rows = []
   }
 
   deinit { consumer?.cancel() }
 }
+
+#if os(iOS)
+@available(iOS 17.0, *)
+struct ParkSearchField: View {
+  @Binding var query: String
+  let focus: FocusState<Bool>.Binding
+  let tr: (String) -> String
+  let prefix: String
+  let disabled: Bool
+  let submit: () -> Void
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var searchButton: some View {
+    Button(action: submit) {
+      Label(tr("搜索"), systemImage: "arrow.up")
+        .font(.headline).labelStyle(.iconOnly).frame(minWidth: 32, minHeight: 32)
+    }
+    .buttonBorderShape(.circle)
+    .accessibilityIdentifier(prefix + "-submit")
+    .disabled(disabled)
+    .parkPrimaryButton(floating: true)
+  }
+
+  var body: some View {
+    HStack(spacing: ParkGap.s) {
+      HStack(spacing: ParkGap.s) {
+        Image(systemName: "magnifyingglass").foregroundColor(ParkPalette.onSurfaceVariant(scheme)).accessibilityHidden(true)
+        TextField(tr("搜索"), text: $query)
+          .textFieldStyle(.plain)
+          .frame(minHeight: 44)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .focused(focus)
+          .submitLabel(.search)
+          .onSubmit { if !disabled { submit() } }
+          .accessibilityIdentifier(prefix + "-keyword")
+        if !query.isEmpty {
+          Button {
+            query = ""
+            focus.wrappedValue = true
+          } label: {
+            Label(tr("清空"), systemImage: "xmark.circle.fill")
+              .labelStyle(.iconOnly)
+              .foregroundStyle(.secondary)
+              .frame(minWidth: 44, minHeight: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier(prefix + "-clear-draft")
+        }
+      }
+      .padding(.leading, ParkGap.l)
+      .padding(.trailing, query.isEmpty ? ParkGap.l : 0)
+      .frame(minHeight: 46)
+      .background(ParkPalette.card(scheme), in: Capsule())
+      .overlay(Capsule().strokeBorder(focus.wrappedValue ? Color.accentColor : .clear, lineWidth: 1.5)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: focus.wrappedValue)
+        .allowsHitTesting(false))
+      searchButton
+    }
+    .padding(.horizontal, ParkGap.l)
+    .padding(.vertical, ParkGap.xs)
+  }
+}
+#endif
 
 @MainActor struct AggregateSearchPage: View {
   let session: ProgressSession
@@ -41,6 +110,7 @@ import SwiftUI
   var preferred: String? = nil
   var metadataOnly = false
   var searchRequest: SearchDetailRequest? = nil
+  @Environment(\.colorScheme) private var scheme
   @Environment(\.privacyObscured) private var obscured
   @State private var history: [String] = []
   @State private var historyError = false
@@ -213,6 +283,34 @@ import SwiftUI
     }
   }
 
+  private func resultLabel(_ item: SiteWork, site: InstalledSite, selected: Bool) -> some View {
+    let metadata = ParkWorkMetadata.items(for: item, mediaType: item.mediaKind ?? site.mediaType, tr: tr)
+    return HStack(spacing: ParkGap.m) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(item.title).font(.body.weight(.medium)).foregroundStyle(.primary)
+        if !metadata.isEmpty {
+          Text(metadata.joined(separator: " · ")).font(.footnote).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+        }
+      }
+      .multilineTextAlignment(.leading)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      Image(systemName: selected ? "checkmark.circle.fill" : "chevron.forward")
+        .font(selected ? .body : .footnote.weight(.semibold))
+        .foregroundColor(selected ? .accentColor : .secondary)
+        .frame(width: 20)
+        .accessibilityHidden(true)
+    }
+    .frame(minHeight: 32)
+    .contentShape(Rectangle())
+  }
+
+  private func sourceHeader(_ site: InstalledSite) -> some View {
+    HStack(spacing: ParkGap.s) {
+      ParkSiteAvatar(name: site.name ?? site.key, brandColor: site.brandColor)
+      Text(site.name ?? site.key).font(.headline).foregroundColor(.primary).textCase(nil)
+    }
+  }
+
   private var resultList: some View {
     VStack(alignment: .leading) {
       if historyError && !incognito {
@@ -259,7 +357,7 @@ import SwiftUI
           }
         }
         ForEach(rows.filter { group == nil || $0.id == group }) { row in
-          Section(header: Text(row.site.name ?? row.site.key)) {
+          Section(header: sourceHeader(row.site)) {
             let visible=row.items.filter{!hidePreviews || !$0.onlyPreviews}
             ForEach(visible) { item in
               if metadataOnly ? row.site.metadataDetail : row.site.detail {
@@ -268,14 +366,9 @@ import SwiftUI
                   queryFocused = false
                   if !chosen { show(.work(row.site, item)) }
                 } label: {
-                  HStack {
-                    Text(item.title).multilineTextAlignment(.leading)
-                    if chosen {
-                      Spacer()
-                      Image(systemName: "checkmark").accessibilityHidden(true)
-                    }
-                  }.frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+                  resultLabel(item, site: row.site, selected: chosen)
                 }
+                .buttonStyle(ParkPressStyle())
                 .listRowBackground(chosen ? Color.accentColor.opacity(0.12) : nil)
                 .accessibilityAddTraits(chosen ? .isSelected : [])
                 .accessibilityIdentifier("aggregate-result")
@@ -297,29 +390,25 @@ import SwiftUI
             } else if visible.isEmpty { Text(tr("暂无内容")) }
           }
         }
-        if scope != nil && !term.isEmpty && rows.isEmpty { Text(tr("暂无内容")) }
+        if let scope, status == nil, rows.isEmpty {
+          if !term.isEmpty {
+            if results.receivedSnapshot {
+              ParkEmptyState(icon: "magnifyingglass", title: tr("暂无内容"))
+            } else {
+              ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+            }
+          } else if searchRequest != nil && query.isEmpty && (history.isEmpty || incognito) {
+            let enabled = scope.sites.filter { !scope.excluded.contains($0.key) }.count
+            ParkEmptyState(icon: "magnifyingglass", title: tr("搜索作品"),
+                           detail: tr("{count} 个站点已启用").replacingOccurrences(of: "{count}", with: String(enabled)))
+              .listRowBackground(Color.clear)
+          }
+        }
       }
     }
   }
 
   #if os(iOS)
-  @available(iOS 17.0, *)
-  @ViewBuilder private var searchButton: some View {
-    let button = Button { submit() } label: {
-      Label(tr("搜索"), systemImage: "magnifyingglass")
-        .labelStyle(.iconOnly).frame(minWidth: 30, minHeight: 32)
-    }
-    .buttonBorderShape(.circle)
-    .accessibilityIdentifier("aggregate-submit")
-    .disabled(scope == nil || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-    #if compiler(>=6.2)
-    if #available(iOS 26.0, *) { button.buttonStyle(.glassProminent) }
-    else { button.buttonStyle(.borderedProminent) }
-    #else
-    button.buttonStyle(.borderedProminent)
-    #endif
-  }
-
   @available(iOS 17.0, *)
   private var splitSearch: some View {
     NavigationSplitView(preferredCompactColumn: Binding(
@@ -328,22 +417,17 @@ import SwiftUI
     )) {
       VStack(spacing: 0) {
         if group == nil {
-          HStack(spacing: 8) {
-            TextField(tr("搜索"), text: $query)
-              .textFieldStyle(.roundedBorder)
-              .controlSize(.large)
-              .focused($queryFocused)
-              .submitLabel(.search)
-              .onSubmit { submit() }
-              .accessibilityIdentifier("aggregate-keyword")
-            searchButton
+          ParkSearchField(query: $query, focus: $queryFocused, tr: tr, prefix: "aggregate",
+                          disabled: scope == nil || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            submit()
           }
-          .padding(.horizontal).padding(.vertical, 4)
           if category == nil && !availableDomains.isEmpty {
-            domainPicker.padding(.horizontal)
+            domainPicker.controlSize(.regular).frame(minHeight: 44).padding(.horizontal)
           }
         }
+        // Let the split view choose the list style as it moves between columns.
         resultList
+          .scrollContentBackground(.hidden)
       }
       .background(Color(uiColor: .systemGroupedBackground))
       .scrollDismissesKeyboard(.interactively)

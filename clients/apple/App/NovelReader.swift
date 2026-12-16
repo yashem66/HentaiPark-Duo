@@ -445,6 +445,7 @@ private extension View {
   @ViewBuilder private var readerContent: some View {
     VStack(alignment:.leading) {
       readerHeader.novelControls()
+        .animation(reduceMotion || style?.novelAnimate == false ? nil : ParkMotion.settle, value: controls)
       readerFailure
       readerPages
     }
@@ -718,6 +719,7 @@ private extension View {
       VStack(spacing: 0) {
         pageArtwork(view, layout: layout, page: page, canAdvance: canAdvance)
         pageButtons(view, layout: layout, page: page, canAdvance: canAdvance).novelControls()
+          .animation(reduceMotion || style?.novelAnimate == false ? nil : ParkMotion.settle, value: controls)
       }
       .onAppear { viewport = layout }
       .onChange(of: layout) { viewport = $0 }
