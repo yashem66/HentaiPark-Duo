@@ -396,17 +396,26 @@ enum HistoryVisible {
     let resume: (LibraryWork, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var works = [LibraryWork]()
-    @State private var positions = [LibraryWorkID: HistoryPosition]()
+    @State private var positions = [LibraryWorkID: WorkCardHistory]()
+    @State private var sourceNames = [String: String]()
+    @State private var catalogLoaded = false
+    @Environment(\.calendar) private var calendar
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var scope: Scope
     @State private var source: String?
     @State private var sourceDomains = [String: String]()
     @State private var query = ""
+    #if os(iOS)
+    @State private var searchPresented = false
+    @FocusState private var searchFocused: Bool
+    #endif
     @State private var grid = false
     @State private var loading = true
     @State private var failed = false
     @State private var busy = false
     @State private var selecting = false
     @State private var selected = Set<LibraryWorkID>()
+    @State private var selectionChanges = 0
     @State private var target: LibraryWork?
     @State private var removal = [LibraryWork]()
     @State private var confirming = false
@@ -427,20 +436,13 @@ enum HistoryVisible {
     }
 
     private var domainWorks: [LibraryWork] {
-        works.filter { work in
-            switch scope {
-            case .all: return true
-            case .domain(let domain): return self.domain(work) == domain
-            }
-        }
-    }
-
-    private var scoped: [LibraryWork] {
-        HistoryVisible.filter(domainWorks, source: source, query: "")
+        guard case .domain(let id) = scope else { return works }
+        return works.filter { domain($0) == id }
     }
 
     private var visible: [LibraryWork] {
-        HistoryVisible.filter(domainWorks, source: source, query: query)
+        if source == nil && query.isEmpty { return domainWorks }
+        return HistoryVisible.filter(domainWorks, source: source, query: query)
     }
 
     private func clearSelection() {
@@ -451,6 +453,7 @@ enum HistoryVisible {
     private func mark(_ work: LibraryWork) {
         selecting = true
         if !selected.insert(work.libraryID).inserted { selected.remove(work.libraryID) }
+        selectionChanges += 1
     }
 
     private func propose(_ rows: [LibraryWork]) {
@@ -459,72 +462,182 @@ enum HistoryVisible {
         confirming = true
     }
 
+    private func changeLayout() {
+        guard !busy else { return }
+        let next = !grid
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await session.setHistoryGrid(next)
+                grid = next
+            } catch { failed = true }
+        }
+    }
+
+    private var scopePicker: some View {
+        Picker(tr("内容范围"), selection: $scope) {
+            Text(tr("全部")).tag(Scope.all)
+            ForEach(appleCategoryOptions.filter { option in
+                scope == .domain(option.id) || works.contains { domain($0) == option.id }
+            }) { option in
+                Text(tr(option.label)).tag(Scope.domain(option.id))
+            }
+        }
+    }
+
+    private var sitePicker: some View {
+        Picker(tr("站点"), selection: $source) {
+            Text(tr("全部")).tag(String?.none)
+            ForEach(Array(Set(domainWorks.map(\.source))).sorted(), id: \.self) { key in
+                Text(sourceNames[key] ?? key).tag(Optional(key))
+            }
+        }
+    }
+
+    private func selectAll(_ ids: Set<LibraryWorkID>) -> some View {
+        let complete = HistoryVisible.all(ids, selected: selected)
+        return Button(tr(complete ? "取消全选" : "全选")) {
+            selected = HistoryVisible.toggleAll(ids, selected: selected)
+            selectionChanges += 1
+        }
+        .disabled(ids.isEmpty)
+        .accessibilityIdentifier("history-select-all")
+    }
+
+    private func options(_ results: [LibraryWork]) -> some View {
+        Menu {
+            Button { selecting = true } label: {
+                Label(tr("批量选择"), systemImage: "checkmark.circle")
+            }
+            .disabled(results.isEmpty)
+            .accessibilityIdentifier("history-select")
+            #if os(macOS)
+            layoutButton
+            #endif
+            Divider()
+            Button(role: .destructive) { propose(results) } label: {
+                Label(clearTitle(results.count), systemImage: "trash")
+            }
+            .disabled(results.isEmpty)
+            .accessibilityIdentifier("history-clear")
+        } label: {
+            Label(tr("更多"), systemImage: "ellipsis")
+        }
+        .accessibilityIdentifier("history-more")
+    }
+
+    private var layoutButton: some View {
+        Button(action: changeLayout) {
+            Label(tr(grid ? "切换为列表" : "切换为网格"), systemImage: grid ? "list.bullet" : "square.grid.2x2")
+        }
+        .accessibilityIdentifier("history-layout")
+    }
+
+    private var filtering: Bool {
+        scope != .all || source != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func clearTitle(_ count: Int) -> String {
+        filtering ? tr("移除 {value0} 项").replacingOccurrences(of: "{value0}", with: count.formatted()) : tr("清空历史")
+    }
+
+    private func detail(_ work: LibraryWork) -> some View {
+        StoredSiteDetails(session: session, source: work.source, workId: work.workId, title: work.title,
+                          locale: locale, incognito: incognito, tr: tr, back: { target = nil })
+    }
+
+    private func loadCatalogIfNeeded() async throws {
+        guard !catalogLoaded, let library = InstalledSources.library,
+              let sites = try? await session.installedSites(library) else { return }
+        try Task.checkCancellation()
+        var domains = [String: String]()
+        var names = [String: String]()
+        for site in sites {
+            domains[site.key] = site.category
+            if let name = site.name, !name.isEmpty { names[site.key] = name }
+        }
+        sourceDomains = domains
+        sourceNames = names
+        catalogLoaded = true
+    }
+
     var body: some View {
+        let results = visible
         Group {
-            if let work = target {
-                StoredSiteDetails(session: session, source: work.source, workId: work.workId, title: work.title,
-                                  locale: locale, incognito: incognito, tr: tr, back: { target = nil })
-            } else {
+            #if os(iOS)
+            NavigationView {
+                historyBrowser(results)
+                    .navigationTitle(tr("浏览历史"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .historySearch(query: $query, title: tr("搜索历史"), presented: $searchPresented, focus: $searchFocused)
+                    .onChange(of: selecting) { active in
+                        if active { searchFocused = false }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { if selecting { clearSelection() } else { dismiss() } } label: {
+                                Label(tr(selecting ? "取消选择" : "关闭"), systemImage: "xmark")
+                            }
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityIdentifier("history-close")
+                        }
+                        ToolbarItemGroup(placement: .navigationBarTrailing) {
+                            if selecting { selectAll(Set(results.map(\.libraryID))) }
+                            else { layoutButton; options(results) }
+                        }
+                    }
+                    .background {
+                        NavigationLink(isActive: Binding(get: { target != nil }, set: { if !$0 { target = nil } })) {
+                            if let target { detail(target).navigationBarHidden(true) }
+                        } label: { EmptyView() }
+                        .hidden()
+                    }
+            }
+            .navigationViewStyle(.stack)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selecting { selectionBar(results) }
+            }
+            .ignoresSafeArea(.keyboard, edges: selectionKeyboardEdges)
+            .parkFeedback(.selection, trigger: selectionChanges)
+            #else
+            if let target { detail(target) }
+            else {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Button(tr("返回")) { if selecting { clearSelection() } else { dismiss() } }.keyboardShortcut(.cancelAction)
                         Text(tr("浏览历史")).font(.headline)
                         Spacer()
                         if selecting {
-                            let ids = Set(visible.map(\.libraryID))
-                            let complete = HistoryVisible.all(ids, selected: selected)
-                            Button(tr(complete ? "取消全选" : "全选")) {
-                                selected = HistoryVisible.toggleAll(ids, selected: selected)
-                            }.disabled(ids.isEmpty)
+                            selectAll(Set(results.map(\.libraryID)))
                             Button(tr("取消选择"), action: clearSelection)
-                            Button(tr("删除"), role: .destructive) { propose(scoped.filter { selected.contains($0.libraryID) }) }
-                                .disabled(selected.isEmpty)
-                        } else {
-                            Menu(tr("更多")) {
-                                Button(tr("批量选择")) { selecting = true }
-                                Button(tr(grid ? "切换为列表" : "切换为网格")) {
-                                    busy = true
-                                    Task {
-                                        defer { busy = false }
-                                        do { try await session.setHistoryGrid(!grid); grid.toggle() }
-                                        catch { failed = true }
-                                    }
-                                }
-                                Button(tr("清空历史"), role: .destructive) { propose(scoped) }.disabled(scoped.isEmpty)
-                            }
-                        }
+                            Button(tr("删除"), role: .destructive) {
+                                propose(results.filter { selected.contains($0.libraryID) })
+                            }.disabled(selected.isEmpty)
+                        } else { options(results) }
                     }
-                    Picker(tr("内容范围"), selection: $scope) {
-                        Text(tr("全部")).tag(Scope.all)
-                        ForEach(appleCategoryOptions.filter { option in
-                            scope == .domain(option.id) || works.contains { domain($0) == option.id }
-                        }) { option in
-                            Text(tr(option.label)).tag(Scope.domain(option.id))
-                        }
-                    }.pickerStyle(.menu).onChange(of: scope) { _ in source = nil; clearSelection() }
-                    Picker(tr("站点"), selection: $source) {
-                        Text(tr("全部")).tag(String?.none)
-                        ForEach(Array(Set(domainWorks.map(\.source))).sorted(), id: \.self) { key in
-                            Text(key).tag(Optional(key))
-                        }
-                    }.pickerStyle(.menu).onChange(of: source) { _ in clearSelection() }
+                    scopePicker.pickerStyle(.menu)
+                    sitePicker.pickerStyle(.menu)
                     TextField(tr("搜索历史"), text: $query).textFieldStyle(.roundedBorder)
-                        .onChange(of: query) { _ in clearSelection() }
                     if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
                     if loading { ProgressView() }
-                    else if visible.isEmpty { Text(tr("没有匹配的记录")).foregroundColor(.secondary); Spacer() }
+                    else if results.isEmpty { Text(tr("没有匹配的记录")).foregroundColor(.secondary); Spacer() }
                     else if grid {
                         ScrollView {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading, spacing: 14) {
-                                ForEach(visible, id: \.libraryID) { work in row(work) }
+                                ForEach(results, id: \.libraryID) { work in row(work) }
                             }
                         }
                     } else {
-                        List(visible, id: \.libraryID) { work in row(work) }
+                        List(results, id: \.libraryID) { work in row(work) }
                     }
                 }.padding()
             }
+            #endif
         }
+        .onChange(of: scope) { _ in source = nil; clearSelection() }
+        .onChange(of: source) { _ in clearSelection() }
+        .onChange(of: query) { _ in clearSelection() }
         #if os(macOS)
         .frame(minWidth: 420, idealWidth: 560, minHeight: 320, idealHeight: 440)
         #endif
@@ -534,19 +647,26 @@ enum HistoryVisible {
         .task(id: revision) {
             do {
                 let rows = try await session.libraryWorks().filter { $0.historyMs != nil }
-                let savedPositions = try await session.historyPositionsByWork()
+                let savedPositions = try await session.workCardHistoryByWork()
                 let layout = try await session.historyGrid()
-                var domains = [String: String]()
-                if let library = InstalledSources.library, let sites = try? await session.installedSites(library) {
-                    for site in sites { domains[site.key] = site.category }
-                }
+                // A domain-specific entry needs the site mapping. All-history can render from local data first.
+                if scope != .all { try await loadCatalogIfNeeded() }
                 try Task.checkCancellation()
-                sourceDomains = domains; works = rows; positions = savedPositions; grid = layout; failed = false
-                selected.formIntersection(rows.map(\.libraryID))
+                works = rows
+                positions = savedPositions
+                grid = layout
+                failed = false
+                loading = false
+                selected.formIntersection(visible.map(\.libraryID))
+                if !rows.isEmpty && scope == .all {
+                    try await loadCatalogIfNeeded()
+                    selected.formIntersection(visible.map(\.libraryID))
+                }
             } catch { if !Task.isCancelled { failed = true } }
             if !Task.isCancelled { loading = false }
         }
-        .alert(tr(selecting ? "删除选中的历史记录？" : "清空历史记录？"), isPresented: $confirming) {
+        .alert(tr("移除 {value0} 项？").replacingOccurrences(of: "{value0}", with: removal.count.formatted()),
+               isPresented: $confirming) {
             Button(tr("取消"), role: .cancel) { removal.removeAll() }
             Button(tr("删除"), role: .destructive) {
                 let snapshot = removal
@@ -558,12 +678,14 @@ enum HistoryVisible {
                 }
             }
         } message: {
-            Text(tr("从继续阅读与历史中移除，章节的已读状态会保留。") + "\n" + String(removal.count))
+            let titles = removal.prefix(3).map(\.title).joined(separator: "\n")
+            Text(titles + (removal.count > 3 ? "\n…" : "") + "\n\n" + tr("从继续阅读与历史中移除，章节的已读状态会保留。"))
         }
     }
 
+    #if os(macOS)
     private func row(_ work: LibraryWork) -> some View {
-        let chapter = ProgressSession.historyResumeChapter(work, positions[work.libraryID])
+        let chapter = ProgressSession.historyResumeChapter(work, positions[work.libraryID]?.history)
         return HStack {
             Button {
                 if selecting { mark(work) }
@@ -592,4 +714,359 @@ enum HistoryVisible {
             if !selecting && work.source != "tavern-session" { Button(tr("详情")) { target = work } }
         }
     }
+    #endif
 }
+
+#if os(iOS)
+private extension View {
+    @ViewBuilder func historySearch(query: Binding<String>, title: String, presented: Binding<Bool>,
+                                    focus: FocusState<Bool>.Binding) -> some View {
+        // Search must not hide selection or removal commands for the filtered results.
+        if #available(iOS 17.1, *) {
+            let search = searchable(text: query, isPresented: presented, placement: .navigationBarDrawer(displayMode: .always),
+                                    prompt: Text(title))
+                .searchPresentationToolbarBehavior(.avoidHidingContent)
+            if #available(iOS 18, *) { search.searchFocused(focus) }
+            else { search }
+        } else {
+            safeAreaInset(edge: .top) {
+                TextField(title, text: query).textFieldStyle(.roundedBorder).submitLabel(.search)
+                    .focused(focus)
+                    .padding(.horizontal, ParkGap.page).padding(.vertical, ParkGap.s)
+                    .background(.regularMaterial)
+            }
+        }
+    }
+
+    @ViewBuilder func historyListMargins() -> some View {
+        if #available(iOS 17, *) { contentMargins(.top, ParkGap.s, for: .scrollContent) }
+        else { self }
+    }
+}
+
+private struct HistoryDay: Identifiable {
+    let id: Date
+    var rows: [LibraryWork]
+
+    // libraryWorks returns newest first. Keep its stable order within each local calendar day.
+    static func group(_ results: [LibraryWork], calendar: Calendar) -> [Self] {
+        var groups = [Self]()
+        var interval: DateInterval?
+        for work in results {
+            guard let time = work.historyMs else { continue }
+            let date = Date(timeIntervalSince1970: Double(time) / 1000)
+            if interval.map({ date < $0.start || date >= $0.end }) ?? true {
+                interval = calendar.dateInterval(of: .day, for: date)
+                groups.append(Self(id: interval?.start ?? date, rows: []))
+            }
+            groups[groups.count - 1].rows.append(work)
+        }
+        return groups
+    }
+}
+
+private extension HistoryShelf {
+    // After folding, the dismissed search keyboard can leave its old inset behind.
+    // Keep normal keyboard avoidance on systems without search focus control.
+    var selectionKeyboardEdges: Edge.Set {
+        if #available(iOS 18, *), selecting && !searchFocused { return .bottom }
+        return []
+    }
+
+    var scopeTitle: String {
+        if case .domain(let name) = scope, let option = appleCategoryOptions.first(where: { $0.id == name }) {
+            return tr(option.label)
+        }
+        return tr("内容范围")
+    }
+
+    func filterMenu<Content: View>(_ title: String, symbol: String, active: Bool,
+                                   @ViewBuilder content: () -> Content) -> some View {
+        Menu(content: content) {
+            HStack(spacing: ParkGap.xs) {
+                Image(systemName: symbol).dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityHidden(true)
+                Text(title).fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.down").font(.caption2.bold())
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityHidden(true)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color(uiColor: .label))
+            .padding(.horizontal, ParkGap.m)
+            .padding(.vertical, ParkGap.xs)
+            .frame(minHeight: 34)
+            .background(active ? Color.accentColor.opacity(0.15) : Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .tint(Color(uiColor: .label))
+    }
+
+    @ViewBuilder var filterOptions: some View {
+        filterMenu(scopeTitle, symbol: "square.stack", active: scope != .all) { scopePicker }
+            .accessibilityIdentifier("history-scope")
+        filterMenu(source.map { sourceNames[$0] ?? $0 } ?? tr("站点"), symbol: "globe", active: source != nil) { sitePicker }
+            .accessibilityIdentifier("history-source")
+    }
+
+    var filters: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: ParkGap.xs) { filterOptions }
+            } else {
+                HStack(spacing: ParkGap.s) { filterOptions }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    func heading(_ date: Date) -> some View {
+        let title: String
+        if calendar.isDateInToday(date) { title = tr("今天") }
+        else if calendar.isDateInYesterday(date) { title = tr("昨天") }
+        else { title = date.formatted(.dateTime.year().month().day().locale(Locale(identifier: locale))) }
+        return Text(title).font(.title3.bold()).textCase(nil).foregroundStyle(.primary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    func historyBrowser(_ results: [LibraryWork]) -> some View {
+        let days = HistoryDay.group(results, calendar: calendar)
+        return VStack(spacing: 0) {
+            if failed {
+                Button(tr("操作失败，请重试")) { revision += 1 }
+                    .frame(minHeight: 44)
+            }
+            if loading { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            else if days.isEmpty {
+                ScrollView {
+                    filters
+                    if !failed {
+                        ParkEmptyState(icon: filtering ? "magnifyingglass" : "clock",
+                                       title: tr(filtering ? "没有匹配的记录" : "没有继续阅读的作品"),
+                                       detail: filtering ? tr("换个关键词或筛选条件试试") : nil,
+                                       actionTitle: filtering ? tr("重置") : nil) {
+                            searchPresented = false
+                            searchFocused = false
+                            scope = .all; source = nil; query = ""
+                        }
+                        .padding(.top, ParkGap.xxl)
+                    }
+                }.padding(.horizontal, ParkGap.page)
+            } else if grid {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: ParkGap.m) {
+                        filters
+                        ForEach(days) { day in
+                            heading(day.id)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 280 : 160),
+                                                         spacing: ParkGap.m, alignment: .topLeading)], spacing: ParkGap.m) {
+                                ForEach(day.rows, id: \.libraryID) { work in historyRow(work) }
+                            }
+                        }
+                    }.padding(.horizontal, ParkGap.page).padding(.bottom)
+                }
+            } else {
+                List {
+                    filters.listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+                    ForEach(days) { day in
+                        Section {
+                            ForEach(day.rows, id: \.libraryID) { work in
+                                historyRow(work)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        if !selecting {
+                                            Button(role: .destructive) { propose([work]) } label: {
+                                                Label(tr("移除记录"), systemImage: "trash")
+                                            }
+                                            .accessibilityIdentifier("history-remove")
+                                        }
+                                    }
+                            }
+                        } header: { heading(day.id) }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .historyListMargins()
+            }
+        }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+    }
+
+    func selectionBar(_ results: [LibraryWork]) -> some View {
+        HStack(spacing: ParkGap.s) {
+            ParkSelectionCount(count: selected.count, tr: tr)
+                .accessibilityIdentifier("history-count")
+            Spacer(minLength: 0)
+            Button(role: .destructive) { propose(results.filter { selected.contains($0.libraryID) }) } label: {
+                Label(tr("删除"), systemImage: "trash")
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(selected.isEmpty)
+            .accessibilityIdentifier("history-delete")
+        }
+        .padding(.horizontal, ParkGap.page).padding(.vertical, ParkGap.xs)
+        .background(.regularMaterial)
+    }
+
+    func historyRow(_ work: LibraryWork) -> some View {
+        let saved = positions[work.libraryID]
+        let chapter = ProgressSession.historyResumeChapter(work, saved?.history)
+        let chosen = selected.contains(work.libraryID)
+        let direct = (grid || work.source == "tavern-session") && chapter != nil
+        let item = HistoryItem(work: work, site: sourceNames[work.source] ?? work.source,
+                               saved: chapter == nil ? nil : saved, tr: tr, grid: grid,
+                               selection: selecting ? chosen : nil)
+        return HStack(spacing: ParkGap.s) {
+            Button {
+                if selecting { mark(work) }
+                else if direct, let chapter { resume(work, chapter) }
+                else { target = work }
+            } label: { item.contentShape(Rectangle()) }
+            .buttonStyle(ParkPressStyle())
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(selecting ? "" : tr(direct ? "继续" : "详情"))
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+            .accessibilityIdentifier("history-item")
+            if !grid && !selecting, let chapter {
+                Button { resume(work, chapter) } label: {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title).foregroundStyle(Color.accentColor)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(ParkPressStyle())
+                .accessibilityLabel(tr("继续") + " " + work.title)
+                .accessibilityIdentifier("history-resume")
+            }
+        }
+        .contextMenu {
+            Button { mark(work) } label: { Label(tr("批量选择"), systemImage: "checkmark.circle") }
+            if !selecting {
+                if work.source != "tavern-session" {
+                    Button { target = work } label: { Label(tr("详情"), systemImage: "info.circle") }
+                }
+                Button(role: .destructive) { propose([work]) } label: {
+                    Label(tr("移除记录"), systemImage: "trash")
+                }
+            }
+        }
+    }
+}
+
+private struct HistoryItem: View {
+    let work: LibraryWork
+    let site: String
+    let saved: WorkCardHistory?
+    let tr: (String) -> String
+    let grid: Bool
+    let selection: Bool?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var tint: Color {
+        switch work.media {
+        case "novel": return Color(parkRGB: scheme == .dark ? 0x60DCD8 : 0x007C79)
+        case "video": return Color(parkRGB: scheme == .dark ? 0xFFAC6B : 0xB64A13)
+        case "voice": return Color(parkRGB: scheme == .dark ? 0xE599FF : 0x9635B1)
+        default: return Color(parkRGB: scheme == .dark ? 0xA9A5FF : 0x514CBB)
+        }
+    }
+
+    private var symbol: String {
+        switch work.media {
+        case "comic": return "rectangle.on.rectangle"
+        case "novel": return "book"
+        case "video": return "play.rectangle"
+        default: return ParkAspect.placeholderSymbol(mediaType: work.media, category: work.contentDomain)
+        }
+    }
+
+    private var badge: some View {
+        Image(systemName: symbol)
+            .font(.title3.weight(.medium))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(tint)
+            .frame(width: 44, height: 44)
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    private var position: String? {
+        guard let history = saved?.history else { return nil }
+        switch work.media {
+        case "voice", "video": return history.position.map(ParkAspect.formatSeconds)
+        case "novel" where history.pageCount > 1:
+            // The last UTF-16 boundary is also a valid position.
+            let fraction = Double(work.historyPage) / Double(history.pageCount - 1)
+            return min(1, max(0, fraction)).formatted(.percent.precision(.fractionLength(0)))
+        case "comic", "bundle":
+            guard history.pageCount > 0 else { return nil }
+            let page = min(history.pageCount - 1, max(0, work.historyPage)) + 1
+            return "\(page) / \(history.pageCount)"
+        default: return nil
+        }
+    }
+
+    @ViewBuilder private var timestamp: some View {
+        if let millis = work.historyMs {
+            Text(Date(timeIntervalSince1970: Double(millis) / 1000), style: .time)
+                .font(.caption.monospacedDigit()).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+        }
+    }
+
+    @ViewBuilder private var metadata: some View {
+        let name = Text(site).fixedSize(horizontal: false, vertical: true)
+        if let position {
+            let progress = Text(position).monospacedDigit().fontWeight(.semibold)
+            if #available(iOS 16, *), !grid, !typeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: ParkGap.s) { name; Spacer(minLength: 0); progress }
+                    VStack(alignment: .leading, spacing: 2) { name; progress }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) { name; progress }
+            }
+        } else { name }
+    }
+
+    private var description: some View {
+        VStack(alignment: .leading, spacing: ParkGap.xs) {
+            Text(work.title).font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+            if let chapter = saved?.history.chapterTitle, !chapter.isEmpty, chapter != work.title {
+                Text(chapter).font(.subheadline)
+            }
+            metadata.font(.subheadline).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+            if let saved, saved.fraction > 0, position != nil {
+                ProgressView(value: Double(min(1, saved.fraction)))
+                    .progressViewStyle(.linear).tint(tint)
+                    .accessibilityHidden(true).padding(.top, ParkGap.xs)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        if grid || typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: ParkGap.s) {
+                HStack {
+                    if let selection { ParkSelectionMark(selected: selection) } else { badge }
+                    Spacer(minLength: 0)
+                    timestamp
+                }.frame(minHeight: 44)
+                description
+            }
+            .frame(maxHeight: grid ? .infinity : nil, alignment: .topLeading)
+            .padding(grid ? ParkGap.m : ParkGap.xs)
+            .background(grid ? Color(uiColor: .secondarySystemGroupedBackground) : .clear,
+                        in: RoundedRectangle(cornerRadius: ParkRadii.medium, style: .continuous))
+        } else {
+            HStack(spacing: ParkGap.m) {
+                if let selection { ParkSelectionMark(selected: selection).frame(width: 44) } else { badge }
+                description
+                timestamp
+            }
+            .padding(.vertical, ParkGap.xs)
+        }
+    }
+}
+#endif

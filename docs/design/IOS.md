@@ -86,6 +86,8 @@ Apple 将 Duo 定义为能连续调整布局的 iPhone。外屏和内屏共用�
 
 ## 各页面要保留什么
 
+浏览历史按本地日期分组，时间和进度分别显示。列表点标题进入详情，点续读按钮回到原位置。网格优先续读，长按可看详情。Duo 开合时按可用宽度调整列数，保留查询、勾选和阅读位置。搜索与筛选叠加后，[工具栏](https://developer.apple.com/documentation/swiftui/view/searchpresentationtoolbarbehavior(_:))里的批选仍应可用。全选和移除只作用于当前结果，变更查询或范围时退出批选。单行左滑先显示操作，[确认](https://developer.apple.com/design/human-interface-guidelines/alerts)前显示数量和代表性标题，取消保留原选择。
+
 点漫画页码或小说进度可以打开[面板](https://developer.apple.com/design/human-interface-guidelines/sheets)。用[滑块](https://developer.apple.com/design/human-interface-guidelines/sliders)快速定位，用加减按钮逐页或逐个百分点微调。面板只预览，确认跳转才更新阅读位置。小说外观则即时生效，主题保存成功时用勾选和一次轻触感反馈，关闭触感仍能判断当前主题。
 
 | 页面 | 空间变大时 | 折叠、返回、失败时 |
