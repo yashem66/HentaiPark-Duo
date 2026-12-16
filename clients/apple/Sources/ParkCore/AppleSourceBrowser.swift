@@ -33,6 +33,32 @@ public enum SiteWindowCookies {
   }
 }
 
+enum SiteBrowserNetwork {
+  static func proxy(_ address: String) throws -> URL? {
+    let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
+    if raw.isEmpty { return nil }
+    guard #available(iOS 17.0, macOS 14.0, *),
+          let url = URL(string: raw.contains("://") ? raw : "http://" + raw),
+          let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+          url.host != nil, url.user == nil, url.password == nil,
+          (1...65535).contains(url.port ?? 80) else { throw SiteReadError.malformed }
+    return url
+  }
+
+  @MainActor static func privateStore(proxy: URL?) -> WKWebsiteDataStore {
+    let store = WKWebsiteDataStore.nonPersistent()
+    if #available(iOS 17.0, macOS 14.0, *), let proxy, let host = proxy.host {
+      let secure = proxy.scheme?.lowercased() == "https"
+      let port = NWEndpoint.Port(rawValue: UInt16(proxy.port ?? (secure ? 443 : 80)))!
+      let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
+      store.proxyConfigurations = [
+        ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: secure ? NWProtocolTLS.Options() : nil)
+      ]
+    }
+    return store
+  }
+}
+
 /// UniFFI invokes the synchronous callback on a worker thread. WebKit stays on the main actor.
 final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private final class Reply: @unchecked Sendable {
@@ -113,14 +139,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private let proxy: URL?
 
   init?(proxy address: String) {
-    let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
-    if raw.isEmpty { proxy = nil; observeLifecycle(); return }
-    guard #available(iOS 17.0, macOS 14.0, *),
-          let url = URL(string: raw.contains("://") ? raw : "http://" + raw),
-          let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-          url.host != nil, url.user == nil, url.password == nil,
-          (1...65535).contains(url.port ?? 80) else { return nil }
-    proxy = url
+    do { proxy = try SiteBrowserNetwork.proxy(address) }
+    catch { return nil }
     observeLifecycle()
   }
 
@@ -304,15 +324,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
 
   init(origin: URL, domains: [String], media: Bool, proxy: URL?) {
     let configuration = WKWebViewConfiguration()
-    configuration.websiteDataStore = .nonPersistent()
-    if #available(iOS 17.0, macOS 14.0, *), let proxy, let host = proxy.host {
-      let secure = proxy.scheme?.lowercased() == "https"
-      let port = NWEndpoint.Port(rawValue: UInt16(proxy.port ?? (secure ? 443 : 80)))!
-      let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
-      configuration.websiteDataStore.proxyConfigurations = [
-        ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: secure ? NWProtocolTLS.Options() : nil)
-      ]
-    }
+    configuration.websiteDataStore = SiteBrowserNetwork.privateStore(proxy: proxy)
     view = WKWebView(frame: .zero, configuration: configuration)
     self.origin = origin
     self.domains = domains
@@ -678,9 +690,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
 
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     // A slow image or subframe can hold didFinish beyond the request deadline.
-    // Only ordinary same-origin document reads may use the parsed page early.
+    // This includes a GET retried as a navigation after a verification response.
     guard !closed, navigation === activeNavigation, syncSession, documentURL != nil,
-          !recovering, !challengeRetried, status == 200, let id = queue.first?.id else { return }
+          !recovering, status == 200, let id = queue.first?.id else { return }
     let version = generation
     DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
       guard let self, self.generation == version, let job = self.queue.first, job.id == id else { return }
@@ -710,7 +722,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
                                duringLoad: Bool = false) {
     guard !closed, queue.first?.id == job.id else { return }
     if duringLoad {
-      guard view.isLoading, allowed(view.url), DispatchTime.now() < requestDeadline - 1 else { return }
+      guard view.isLoading, allowed(view.url), !challengeRetried || view.url == documentURL,
+            DispatchTime.now() < requestDeadline - 1 else { return }
     }
     let version = generation
     let script = #"""
@@ -787,7 +800,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     view.callAsyncJavaScript(script, arguments: ["status": status, "payload": job.payload, "duringLoad": duringLoad],
                              in: nil, in: .defaultClient) { [weak self] result in
       guard let self, !self.closed, self.generation == version, self.queue.first?.id == job.id else { return }
-      if duringLoad && (!self.view.isLoading || !self.allowed(self.view.url)) { return }
+      if duringLoad && (!self.view.isLoading || !self.allowed(self.view.url) ||
+                        (self.challengeRetried && self.view.url != self.documentURL)) { return }
       if let raw = try? result.get() as? String {
         if raw == "BLOCKED" {
           self.rejectDocument(blocked: true, confirmation: false)
@@ -807,9 +821,11 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           self.rejectDocument(blocked: false, confirmation: true)
           return
         }
-        // After a verified GET, a blocking script can hold the parser even after
-        // the response ended. Read the original URL once, without following redirects.
-        if raw == "PARSING", self.challengedDocument, !self.challengeRetried,
+        // Both a challenged navigation and a fetch that required a navigation
+        // can stall in a synchronous script. Consume the queued GET once, using
+        // the complete response rather than a partial DOM. No redirects or
+        // further challenge navigation are permitted on this read.
+        if raw == "PARSING", self.challengedDocument || self.challengeRetried,
            self.status == 200, self.view.url == self.documentURL {
           self.challengeRetried = true
           self.ready = true

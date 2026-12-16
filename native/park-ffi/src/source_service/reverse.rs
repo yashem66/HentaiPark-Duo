@@ -226,6 +226,11 @@ impl ReverseQuery {
             .and_then(|v| v["resultQuery"].as_str().map(str::to_owned))
     }
 
+    /// Only declarative result conditions cross the browser boundary.
+    pub fn browser_conditions_json(&self) -> Option<String> {
+        self.browser_conditions().map(|value| value.to_string())
+    }
+
     /// 将同一浏览器会话读到的结果页交回插件解析，生成普通候选查询。
     pub fn browser_result(
         &self,

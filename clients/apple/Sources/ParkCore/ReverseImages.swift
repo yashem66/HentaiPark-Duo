@@ -48,7 +48,21 @@ public struct AppleReverseBatch: Sendable {
     public let source: String
     public let rows: [AppleReverseResult]
     public let hasMore: Bool
-    public var browserURL: URL? { query.browserUrl().flatMap(URL.init(string:)) }
+    let browser: ReverseBrowserPlan?
+    public var browserURL: URL? { browser?.start }
+
+    fileprivate init(_ query: ReverseQuery, source: String, directory: URL) throws {
+        self.query = query
+        self.source = source
+        rows = try JSONDecoder().decode([AppleReverseResult].self, from: Data(query.preview().utf8))
+        hasMore = query.hasMore()
+        if let address = query.browserUrl() {
+            let proxy = try SiteBrowserNetwork.proxy(SourceLibrary.networkProxy(directory: directory))
+            browser = try ReverseBrowserPlan(query, address: address, proxy: proxy)
+        } else {
+            browser = nil
+        }
+    }
 }
 public struct AppleReverseHistoryEntry: Decodable, Identifiable, Sendable {
     public let id, time: String
@@ -64,8 +78,15 @@ public extension ProgressSession {
         let root = directory
         return try await run { _, request in
             let query = try library.service(directory: root, request: request).reverseImage(source: source, png: png, request: request)
-            let rows = try JSONDecoder().decode([AppleReverseResult].self, from: Data(query.preview().utf8))
-            return AppleReverseBatch(query: query, source: source, rows: rows, hasMore: query.hasMore())
+            return try AppleReverseBatch(query, source: source, directory: root)
+        }
+    }
+    func finishReverseImage(_ batch: AppleReverseBatch, page: ReverseBrowserPage) async throws -> AppleReverseBatch {
+        guard let plan = batch.browser, plan.isResult(page.url) else { throw SiteReadError.malformed }
+        let root = directory
+        return try await run { _, request in
+            let result = try batch.query.browserResult(url: page.url.absoluteString, html: page.html, request: request)
+            return try AppleReverseBatch(result, source: batch.source, directory: root)
         }
     }
     func expandReverseImage(_ batch: AppleReverseBatch) async throws -> [AppleReverseResult] {

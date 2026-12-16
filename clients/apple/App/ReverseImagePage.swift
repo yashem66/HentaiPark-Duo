@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import WebKit
 import ParkCore
 import ImageIO
 import UniformTypeIdentifiers
@@ -141,6 +142,7 @@ private struct ReverseCropView:View {
   @State private var failures=[String:String]()
   @State private var active:String?
   @State private var query:Task<Void,Never>?
+  @State private var browser: ReverseImageBrowser?
   @State private var generation=UUID()
   @State private var note:String?
   @State private var choosing=false
@@ -219,11 +221,31 @@ private struct ReverseCropView:View {
       Button(tr("开始反搜")) { submit(ids) }.accessibilityIdentifier("reverse-confirm")
     } message:{ids in Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片")+"\n"+ids.compactMap{key in engines.first(where:{$0.key==key}).map{$0.name ?? key}}.joined(separator:"、"))}
     .sheet(isPresented:$showHistory){historyView}
+    .sheet(item:$browser) { request in
+      VStack(spacing: 0) {
+        HStack {
+          Text(tr("图片反搜上传")).font(.headline)
+          Spacer()
+          Button(tr("取消")) { request.cancel() }
+        }.padding()
+        ReverseBrowserView(browser: request)
+      }
+      .onDisappear { request.cancel() }
+      #if os(macOS)
+      .frame(minWidth: 520, minHeight: 480)
+      #endif
+    }
     .sheet(item:$detail){item in matchView(item.row)}
     .onChange(of:incognito){_ in clearInFlight()}
     .onDisappear{clearInFlight()}
   }
-  private func clearInFlight() {generation=UUID();query?.cancel();query=nil}
+  private func clearInFlight() {
+    generation=UUID()
+    query?.cancel()
+    query=nil
+    browser?.cancel()
+    browser=nil
+  }
   private func clearResults(){clearInFlight();batches=[:];rows=[:];failures=[:];active=nil;note=nil}
   private func replace(_ new:SearchInputPicture?){clearResults();input=new}
   private func paste(){
@@ -250,9 +272,26 @@ private struct ReverseCropView:View {
       for key in ids {
         guard !Task.isCancelled,generation==id else{return}
         do {
-          let b=try await session.submitReverseImage(library,source:key,png:input.png)
+          var b=try await session.submitReverseImage(library,source:key,png:input.png)
           try Task.checkCancellation();guard generation==id else{return}
-          if b.browserURL != nil {failures[key]="此反搜服务需要在应用内打开浏览器";continue}
+          if b.browserURL != nil {
+            do {
+              let request = try ReverseImageBrowser(batch: b, png: input.png)
+              browser = request
+              defer { if browser === request { browser = nil } }
+              let page = try await request.result()
+              try Task.checkCancellation()
+              b = try await session.finishReverseImage(b, page: page)
+              try Task.checkCancellation()
+              guard generation == id else { return }
+            } catch is CancellationError {
+              if generation == id { note = "已取消" }
+              return
+            } catch {
+              if generation == id { failures[key] = "反搜页面加载失败，请重试" }
+              continue
+            }
+          }
           batches[key]=b;rows[key]=b.rows;failures[key]=nil;active=active ?? key;any=true
         } catch {if !Task.isCancelled && generation==id {failures[key]=siteMessage(error)}}
       }
@@ -376,4 +415,15 @@ private struct ReversePreview:View {
       } catch{failed=true}
     }
   }
+}
+
+@MainActor private struct ReverseBrowserView: PlatformWebView {
+  let browser: ReverseImageBrowser
+  #if os(iOS)
+  func makeUIView(context: Context) -> WKWebView { browser.view }
+  func updateUIView(_ view: WKWebView, context: Context) {}
+  #else
+  func makeNSView(context: Context) -> WKWebView { browser.view }
+  func updateNSView(_ view: WKWebView, context: Context) {}
+  #endif
 }

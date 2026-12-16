@@ -50,6 +50,7 @@ import WebKit
       UUID().uuidString, isDirectory: true)
     private var active = true
     private var suspended = false
+    private var videoReadiness: Task<Void, Never>?
     func setSuspended(_ value: Bool, _ view: WKWebView) {
       guard active, value != suspended else { return }
       suspended = value
@@ -125,6 +126,7 @@ import WebKit
     }
     func close(_ view: WKWebView) {
       active = false
+      videoReadiness?.cancel()
       verification?.close()
       controls?.detach(view)
       view.navigationDelegate = nil
@@ -164,21 +166,49 @@ import WebKit
       decisionHandler(permit ? .allow : .cancel)
     }
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+      videoReadiness?.cancel()
       controls?.detach(view)
       state(false, false)
     }
+    func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
+      guard active, case .video = policy, policy.permits(view.url) else { return }
+      // A page can have usable controls long before its last subresource finishes.
+      // Only enable interaction. Playback still requires a user gesture.
+      videoReadiness?.cancel()
+      videoReadiness = Task { [weak self, weak view] in
+        for _ in 0..<90 {
+          do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+          guard let self, self.active, let view, view.isLoading, self.policy.permits(view.url) else { return }
+          let ready = try? await view.callAsyncJavaScript("""
+            return document.readyState !== 'loading' && Array.from(document.querySelectorAll('video'))
+              .some(v => v.clientWidth >= 120 && v.clientHeight >= 68 && v.getClientRects().length > 0);
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+          guard !Task.isCancelled, self.active, self.policy.permits(view.url) else { return }
+          if ready as? Bool == true {
+            self.state(true, false)
+            return
+          }
+        }
+      }
+    }
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+      videoReadiness?.cancel()
       if active && policy.permits(view.url) { controls?.attach(view) }
       state(policy.permits(view.url), !policy.permits(view.url))
     }
     func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+      videoReadiness?.cancel()
       state(false, true)
     }
     func webView(
       _ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
       withError error: Error
-    ) { state(false, true) }
+    ) {
+      videoReadiness?.cancel()
+      state(false, true)
+    }
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+      videoReadiness?.cancel()
       controls?.detach(view)
       state(false, true)
     }

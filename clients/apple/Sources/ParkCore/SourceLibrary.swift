@@ -45,15 +45,20 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
     if active?.directory==directory {active=nil}
   }
 
-  func service(directory: URL, request: Request) throws -> SourceService {
-    lock.lock()
-    defer { lock.unlock() }
+  static func networkProxy(directory: URL) throws -> String {
     struct Network: Decodable { let proxy: String? }
     let setting = directory.appendingPathComponent("park/settings.json")
     let proxy: String
     do {
       proxy = try JSONDecoder().decode(Network.self, from: Data(contentsOf: setting)).proxy ?? ""
     } catch let error as CocoaError where error.code == .fileReadNoSuchFile { proxy = "" }
+    return proxy
+  }
+
+  func service(directory: URL, request: Request) throws -> SourceService {
+    lock.lock()
+    defer { lock.unlock() }
+    let proxy = try Self.networkProxy(directory: directory)
     if let active, active.directory == directory, active.proxy == proxy { return active.service }
     try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
     let script = try String(
