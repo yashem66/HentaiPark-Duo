@@ -599,6 +599,7 @@ private extension LibraryDestination {
     @State private var historyReader: LibraryDestination?
     @State private var historyNovelAnchor: NovelReaderAnchor?
     @State private var showingComicExports = false
+    @State private var settingsJump: SettingsArea?
     @State private var scheduledBackupFailed = false
     private let labels = librarySections
     private let symbols = ["safari", "heart", "arrow.down.circle", "person.crop.circle"]
@@ -960,6 +961,47 @@ private extension LibraryDestination {
         .listRowBackground(Color.clear)
     }
 
+    #if os(iOS)
+    private var settingsLink: some View {
+        let active: Bool
+        if horizontalSize == .regular, case .settings? = destinations[3] { active = true }
+        else { active = false }
+        let summary = [access.themeName, access.privacy?.seedColor == nil ? nil : access.accentName]
+            .compactMap { $0 }.joined(separator: " · ")
+        return Button { destination = .settings } label: {
+            HStack(spacing: ParkGap.m) {
+                if !textSize.isAccessibilityCategory {
+                    Image(systemName: "gearshape.fill")
+                        .font(.title2)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .foregroundStyle(Color(uiColor: .systemBackground))
+                        .frame(width: 44, height: 44)
+                        .background(LinearGradient(colors: [Color.accentColor, Color.accentColor.opacity(0.78)],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                                    in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: ParkGap.xs) {
+                    Text(access.tr("应用设置")).font(.headline)
+                    Text(summary).font(.subheadline).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: active ? "checkmark" : "chevron.forward")
+                    .font(.footnote.bold()).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .foregroundStyle(active ? Color.accentColor : .secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, ParkGap.s)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ParkPressStyle())
+        .accessibilityLabel(access.tr("应用设置"))
+        .accessibilityValue(summary)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+    #endif
+
     private func libraryLink(_ title: String, _ icon: String, _ tint: Color,
                              route: LibraryDestination) -> some View {
         Button { destination = route } label: {
@@ -985,7 +1027,29 @@ private extension LibraryDestination {
         if index == 3 {
             List {
                 Section {
+                    #if os(iOS)
+                    settingsLink
+                    if #available(iOS 17, *), horizontalSize == .regular, case .settings? = destinations[index] {
+                        ForEach(SettingsArea.available(hasSession: model.session != nil), id: \.self) { area in
+                            Button { settingsJump = area } label: {
+                                Label {
+                                    Text(access.tr(area.rawValue)).fixedSize(horizontal: false, vertical: true)
+                                } icon: {
+                                    Image(systemName: area.symbol).foregroundStyle(Color.accentColor)
+                                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(ParkPressStyle())
+                            .listRowInsets(EdgeInsets(top: 0, leading: 32, bottom: 0, trailing: 16))
+                            .accessibilityIdentifier("settings-side-\(area)")
+                        }
+                    }
+                    #else
                     libraryLink("应用设置", "gearshape.fill", .gray, route: .settings)
+                    #endif
                     libraryLink("站点管理", "globe", .blue, route: .manageSites)
                     libraryLink("角色卡与世界书", "person.text.rectangle.fill", .indigo, route: .localTavern)
                 }
@@ -997,6 +1061,9 @@ private extension LibraryDestination {
                     if access.failed { Text(access.tr("保存失败，请重试")) }
                 }
             }
+            #if os(iOS)
+            .accentColor(access.settingsAccent)
+            #endif
         } else if model.failed {
             Text(access.tr("加载失败"))
             Button(access.tr("重试")) { retry += 1 }
@@ -1282,7 +1349,7 @@ private extension LibraryDestination {
             TavernLibraryPage(session: session, incognito: access.privacy?.incognito == true, tr: access.tr, back: back)
         } else if case .settings? = route.wrappedValue {
             AppleSettingsPanel(access: access, session: model.session, scheduledBackupFailed: scheduledBackupFailed,
-                               showBack: showBack, back: back)
+                               showBack: showBack, back: back, jump: $settingsJump)
         } else if case .references(let domain, let sources)? = route.wrappedValue, let session = model.session,
                   let library = InstalledSources.library {
             ReferenceDirectory(session: session, library: library, domain: domain, sites: sources, locale: access.locale,
@@ -3097,7 +3164,7 @@ private extension Notification.Name {
         }
     }
     var body:some View {
-        Section(header:Text(tr("阅读设置"))) {
+        Section(header: SettingsHeading(tr("阅读设置"))) {
             Stepper(tr("每个站点的图片并发数")+" · "+String(concurrency),
                 value:Binding(get:{concurrency},set:{save(.concurrency($0))}),in:2...12)
                 .disabled(busy || !ready)
@@ -3145,7 +3212,7 @@ private extension Notification.Name {
     }
 
     var body: some View {
-        Section(header: Text(tr("存储空间"))) {
+        Section(header: SettingsHeading(tr("存储空间"))) {
             ForEach([true, false], id: \.self) { home in
                 Button(tr(home ? "主页数据缓存" : "媒体缓存")) {
                     perform {
@@ -3213,20 +3280,283 @@ private struct AppleSettingsForm<Content: View>: View {
     }
 }
 
+private struct SettingsHeading: View {
+    let title: String
+    @Environment(\.colorScheme) private var scheme
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        #if os(iOS)
+        Text(title).font(.headline).textCase(nil)
+            .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+            .fixedSize(horizontal: false, vertical: true)
+        #else
+        Text(title)
+        #endif
+    }
+}
+
+private enum SettingsArea: String, CaseIterable {
+    case appearance = "外观"
+    case privacy = "隐私与安全"
+    case network = "网络"
+    case reader = "阅读设置"
+    case storage = "存储空间"
+    case backup = "备份与恢复"
+    case language = "语言"
+    case translation = "内容翻译"
+    case interests = "首页兴趣"
+
+    var symbol: String {
+        switch self {
+        case .appearance: return "paintpalette"
+        case .privacy: return "hand.raised"
+        case .network: return "network"
+        case .reader: return "book"
+        case .storage: return "internaldrive"
+        case .backup: return "arrow.clockwise.icloud"
+        case .language: return "globe"
+        case .translation: return "character.bubble"
+        case .interests: return "square.grid.2x2"
+        }
+    }
+
+    @MainActor static func available(hasSession: Bool) -> [SettingsArea] {
+        allCases.filter {
+            switch $0 {
+            case .reader, .storage, .backup: return hasSession
+            case .translation: return hasSession && InstalledSources.library != nil
+            default: return true
+            }
+        }
+    }
+}
+
+#if os(iOS)
+@MainActor private extension LibraryAccess {
+    var settingsAccent: Color? { privacy?.seedColor.map(ParkAccent.color(for:)) }
+
+    var themeName: String {
+        switch colorScheme {
+        case .light: return tr("浅色")
+        case .dark: return tr("深色")
+        default: return tr("跟随系统")
+        }
+    }
+
+    var accentName: String {
+        guard let saved = privacy?.seedColor else { return tr("跟随系统") }
+        return tr(ParkAccent.presets.first { $0.seed == saved }?.name ?? "当前")
+    }
+}
+
+private struct ThemeSample: View {
+    let mode: Int
+    let accent: Color
+
+    private func page(dark: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Capsule().fill(dark ? Color.white : .black).frame(width: 22, height: 4)
+            HStack(spacing: 4) {
+                Circle().fill(accent).frame(width: 9, height: 9)
+                VStack(alignment: .leading, spacing: 3) {
+                    Capsule().fill(.gray.opacity(0.85)).frame(height: 3)
+                    Capsule().fill(.gray.opacity(0.4)).frame(height: 3).padding(.trailing, 9)
+                }
+            }
+            .padding(5)
+            .background(dark ? Color(parkRGB: 0x343438) : .white,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Capsule().fill(accent).frame(height: 5)
+        }
+        .padding(8)
+        .background(dark ? Color(parkRGB: 0x151517) : Color(parkRGB: 0xE9E9EF))
+    }
+
+    var body: some View {
+        page(dark: mode == 2)
+            .overlay {
+                if mode == 0 {
+                    page(dark: true).mask(HStack(spacing: 0) { Color.clear; Color.black })
+                }
+            }
+            .frame(width: 68)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.15), lineWidth: 0.5)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+@MainActor private struct SettingsAppearance: View {
+    @ObservedObject var access: LibraryAccess
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ParkFeedback.preference) private var hapticFeedback = true
+    @Environment(\.colorScheme) private var scheme
+    @State private var feedback = 0
+
+    private var mode: Int { access.privacy?.themeMode ?? 0 }
+    private var accent: Color { access.settingsAccent ?? .accentColor }
+
+    private func save(_ key: String, value: String) {
+        guard !access.busy else { return }
+        Task {
+            await access.updatePreference(key, json: value)
+            if !access.failed { feedback += 1 }
+        }
+    }
+
+    private func theme(_ id: Int, _ title: String, stacked: Bool) -> some View {
+        let selected = mode == id
+        let preview = ThemeSample(mode: id, accent: accent)
+            .padding(3)
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(selected ? accent : .clear, lineWidth: 2)
+            }
+        let label = Text(access.tr(title))
+            .font(.subheadline.weight(selected ? .semibold : .regular))
+            .fixedSize(horizontal: false, vertical: true)
+        let mark = ParkSelectionMark(selected: selected, checkmark: Color(uiColor: .systemBackground))
+        return Button {
+            guard !selected else { return }
+            save("themeMode", value: String(id))
+        } label: {
+            Group {
+                if stacked {
+                    HStack(spacing: ParkGap.m) { preview; label; Spacer(minLength: 0); mark }
+                } else {
+                    VStack(spacing: ParkGap.s) {
+                        preview
+                        label.frame(maxHeight: .infinity, alignment: .top)
+                        mark
+                    }
+                }
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ParkPressStyle())
+        .accessibilityLabel(access.tr(title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("settings-theme-\(id)")
+    }
+
+    @ViewBuilder private func choices(stacked: Bool) -> some View {
+        theme(0, "跟随系统", stacked: stacked)
+        theme(1, "浅色", stacked: stacked)
+        theme(2, "深色", stacked: stacked)
+    }
+
+    @ViewBuilder private var themes: some View {
+        let rows = VStack(spacing: ParkGap.m) { choices(stacked: true) }
+        if #available(iOS 16, *), !typeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: ParkGap.s) { choices(stacked: false) }
+                    .fixedSize(horizontal: false, vertical: true)
+                rows
+            }
+        } else { rows }
+    }
+
+    private func swatch(_ value: UInt32, _ title: String) -> some View {
+        let selected = access.privacy?.seedColor == value
+        let color = ParkAccent.color(for: value)
+        return Button {
+            guard !selected else { return }
+            save("seedColor", value: String(value))
+        } label: {
+            HStack(spacing: ParkGap.s) {
+                ZStack {
+                    Circle().fill(color).frame(width: 32, height: 32)
+                    if selected {
+                        Circle().strokeBorder(color, lineWidth: 2)
+                        Image(systemName: "checkmark").font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(Color(uiColor: .systemBackground))
+                    }
+                }
+                .frame(width: 40, height: 40)
+                .animation(reduceMotion ? nil : ParkMotion.settle, value: selected)
+                if typeSize.isAccessibilitySize {
+                    Text(access.tr(title)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ParkPressStyle())
+        .accessibilityLabel(access.tr(title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("settings-accent-\(value)")
+    }
+
+    private var swatches: some View {
+        ForEach(ParkAccent.presets, id: \.seed) { preset in
+            swatch(preset.seed, preset.name)
+        }
+    }
+
+    @ViewBuilder private var palette: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: ParkGap.s) { swatches }
+        } else if #available(iOS 16, *) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) { swatches }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) { swatches }
+            }
+        } else {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) { swatches }
+        }
+    }
+
+    var body: some View {
+        Section(header: SettingsHeading(access.tr("外观"))) {
+            themes.padding(.vertical, ParkGap.xs)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(access.tr("主题"))
+                .accessibilityIdentifier("settings-theme")
+            VStack(alignment: .leading, spacing: ParkGap.s) {
+                HStack {
+                    Text(access.tr("强调色"))
+                    Spacer(minLength: ParkGap.xs)
+                    Text(access.accentName).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                }
+                palette
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("settings-accent")
+            Toggle(isOn: $hapticFeedback) {
+                HStack(spacing: ParkGap.m) {
+                    Image(systemName: "hand.tap").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                    Text(access.tr("触感反馈")).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("settings-haptics")
+        }
+        .parkFeedback(.selection, trigger: feedback)
+    }
+}
+#endif
+
 @MainActor private struct AppleSettingsPanel: View {
     @ObservedObject var access: LibraryAccess
     let session: ProgressSession?
     let scheduledBackupFailed: Bool
     let showBack: Bool
     let back: () -> Void
+    @Binding var jump: SettingsArea?
     private let allCategories = Set(appleCategoryOptions.map { $0.id })
     private var categories: Set<String> {
         guard let saved = access.privacy?.homeCategories, !saved.isEmpty else { return allCategories }
         return Set(saved)
     }
-    #if os(iOS)
-    @AppStorage(ParkFeedback.preference) private var hapticFeedback = true
-    #endif
     @State private var editProxy = false
     @State private var dictionaries = false
     @State private var searchTranslationSettings=false
@@ -3239,12 +3569,43 @@ private struct AppleSettingsForm<Content: View>: View {
     @State private var displaySettingsFailed = false
     #endif
 
-    private let accents: [(UInt32,String)] = [
-        (0xFFC96442,"陶土"),(0xFFB8862F,"琥珀"),(0xFF5F8A62,"青苔"),(0xFF4F6FB8,"靛蓝"),(0xFF8A5C9E,"梅紫"),(0xFFC25878,"樱粉")
-    ]
-
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        #if os(iOS)
+        ScrollViewReader { proxy in
+            form
+                .accentColor(access.settingsAccent)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Menu {
+                            ForEach(SettingsArea.available(hasSession: session != nil), id: \.self) { area in
+                                Button { jump = area } label: {
+                                    Label(access.tr(area.rawValue), systemImage: area.symbol)
+                                }
+                                .accessibilityIdentifier("settings-menu-\(area)")
+                            }
+                        } label: {
+                            Label(access.tr("目录"), systemImage: "list.bullet")
+                        }
+                        .accessibilityIdentifier("settings-index")
+                    }
+                }
+                .onChange(of: jump) { area in
+                    guard let area else { return }
+                    jump = nil
+                    withAnimation(reduceMotion ? nil : ParkMotion.settle) {
+                        // Form aligns the first control, leaving its header behind the bar at .top.
+                        proxy.scrollTo(area, anchor: UnitPoint(x: 0.5, y: 0.2))
+                    }
+                }
+        }
+        #else
+        form
+        #endif
+    }
+
+    private var form: some View {
         AppleSettingsForm {
             if showBack {
                 HStack {
@@ -3252,7 +3613,10 @@ private struct AppleSettingsForm<Content: View>: View {
                     Text(access.tr("应用设置")).font(.headline)
                 }
             }
-            Section(header: Text(access.tr("外观"))) {
+            #if os(iOS)
+            SettingsAppearance(access: access).id(SettingsArea.appearance)
+            #else
+            Section(header: SettingsHeading(access.tr("外观"))) {
                 Picker(access.tr("主题"), selection: Binding(get: { access.privacy?.themeMode ?? 0 }, set: { mode in
                     Task { await access.updatePreference("themeMode", json: String(mode)) }
                 })) {
@@ -3262,20 +3626,15 @@ private struct AppleSettingsForm<Content: View>: View {
                     if let selected { Task { await access.updatePreference("seedColor", json: String(selected)) } }
                 })) {
                     if access.privacy?.seedColor == nil { Text(access.tr("跟随系统")).tag(UInt32?.none) }
-                    if let saved = access.privacy?.seedColor, !accents.contains(where: { $0.0 == saved }) {
+                    if let saved = access.privacy?.seedColor, !ParkAccent.presets.contains(where: { $0.seed == saved }) {
                         Text(access.tr("当前")).tag(Optional(saved))
                     }
-                    ForEach(accents, id: \.0) { color, name in
-                        Label { Text(access.tr(name)) } icon: { Circle().fill(Color(parkRGB: color)).frame(width: 12,height: 12) }
-                            .tag(Optional(color))
+                    ForEach(ParkAccent.presets, id: \.seed) { preset in
+                        Label { Text(access.tr(preset.name)) } icon: { Circle().fill(Color(parkRGB: preset.seed)).frame(width: 12,height: 12) }
+                            .tag(Optional(preset.seed))
                     }
                 }.pickerStyle(.menu).accessibilityIdentifier("settings-accent")
-                #if os(iOS)
-                Toggle(access.tr("触感反馈"), isOn: $hapticFeedback)
-                    .accessibilityIdentifier("settings-haptics")
-                #endif
             }
-            #if os(macOS)
             Section {
                 Button(access.tr("屏幕刷新率")) {
                     guard let panel = FileManager.default.urls(for: .preferencePanesDirectory, in: .systemDomainMask).first else {
@@ -3287,7 +3646,7 @@ private struct AppleSettingsForm<Content: View>: View {
                 if displaySettingsFailed { Text(access.tr("无法打开链接")) }
             }
             #endif
-            Section(header: Text(access.tr("隐私与安全"))) {
+            Section(header: SettingsHeading(access.tr("隐私与安全"))) {
                 Toggle(access.tr("模糊封面"), isOn: Binding(
                     get: { access.privacy?.blurCovers == true },
                     set: { value in Task { await access.updatePrivacy("blurCovers", enabled: value) } }
@@ -3319,13 +3678,13 @@ private struct AppleSettingsForm<Content: View>: View {
                     get: { access.privacy?.subscriptionNotificationPreview == true },
                     set: { value in Task { await access.updatePrivacy("subscriptionNotificationPreview", enabled: value) } }
                 ))
-            }
+            }.id(SettingsArea.privacy)
             if session != nil {
-                Section(header: Text(access.tr("订阅与通知"))) {
+                Section(header: SettingsHeading(access.tr("订阅与通知"))) {
                     Button(access.tr("订阅与通知设置")) { subscriptionSettings = true }
                 }
             }
-            Section(header: Text(access.tr("网络"))) {
+            Section(header: SettingsHeading(access.tr("网络"))) {
                 Picker(access.tr("省流量模式"), selection: Binding(
                     get: { access.privacy?.savingMode ?? .off },
                     set: { (mode: DataSavingMode) in
@@ -3343,14 +3702,14 @@ private struct AppleSettingsForm<Content: View>: View {
                 let stored = access.privacy?.proxy ?? ""
                 Text(stored.isEmpty ? access.tr("未设置（使用系统网络 / VPN）") :
                     ProgressSession.proxySummary(stored) ?? access.tr("代理地址格式无效，请填写主机:端口")).font(.caption)
-            }
+            }.id(SettingsArea.network)
             if let session {
-                AppleReaderImageSettings(session:session,tr:access.tr)
-                AppleStorageSettings(session: session, tr: access.tr)
-                AppleBackupSettings(session: session, tr: access.tr) { await access.load(afterRestore: true) }
+                AppleReaderImageSettings(session:session,tr:access.tr).id(SettingsArea.reader)
+                AppleStorageSettings(session: session, tr: access.tr).id(SettingsArea.storage)
+                AppleBackupSettings(session: session, tr: access.tr) { await access.load(afterRestore: true) }.id(SettingsArea.backup)
                 if scheduledBackupFailed { Text(access.tr("导出失败，请重试")) }
             }
-            Section(header: Text(access.tr("语言"))) {
+            Section(header: SettingsHeading(access.tr("语言"))) {
                 Picker(access.tr("界面语言"), selection: Binding(
                     get: { access.privacy?.language.flatMap { $0 == "system" ? nil : $0 } ?? "" },
                     set: { value in
@@ -3368,28 +3727,28 @@ private struct AppleSettingsForm<Content: View>: View {
                     Text("Русский").tag("ru")
                     Text("العربية").tag("ar")
                 }.pickerStyle(.menu).accessibilityIdentifier("settings-language")
-            }
+            }.id(SettingsArea.language)
             if session != nil, InstalledSources.library != nil {
-                Section(header: Text(access.tr("内容翻译"))) {
+                Section(header: SettingsHeading(access.tr("内容翻译"))) {
                     Button(access.tr("目标语言")){searchTranslationSettings=true}
                     Toggle(access.tr("自动翻译可见内容"), isOn: Binding(get: { access.privacy?.autoTranslateContent == true }, set: { active in
                         Task { await access.updatePreference("autoTranslateContent", json: String(active)) }
                     }))
                     Text(access.tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。")).font(.caption)
-                }
-                Section(header: Text(access.tr("官方标签翻译包"))) {
+                }.id(SettingsArea.translation)
+                Section(header: SettingsHeading(access.tr("官方标签翻译包"))) {
                     Button(access.tr("翻译包管理")) { dictionaries = true }
                 }
-                Section(header: Text(access.tr("短视频"))) {
+                Section(header: SettingsHeading(access.tr("短视频"))) {
                     Button(access.tr("短视频设置")) { shortVideoSettings = true }
                 }
             }
             if session != nil {
-                Section(header: Text(access.tr("关于"))) {
+                Section(header: SettingsHeading(access.tr("关于"))) {
                     Button(access.tr("运行日志")) { runtimeLog = true }.accessibilityIdentifier("settings-runtime-log")
                 }
             }
-            Section(header: Text(access.tr("首页兴趣"))) {
+            Section(header: SettingsHeading(access.tr("首页兴趣"))) {
                 ForEach(appleCategoryOptions) { option in
                     Toggle(access.tr(option.label), isOn: Binding(
                         get: { categories.contains(option.id) },
@@ -3403,7 +3762,7 @@ private struct AppleSettingsForm<Content: View>: View {
                         }
                     )).disabled(categories.count == 1 && categories.contains(option.id))
                 }
-            }
+            }.id(SettingsArea.interests)
             if access.failed { Text(access.tr("保存失败，请重试")) }
         }
         .disabled(access.busy)

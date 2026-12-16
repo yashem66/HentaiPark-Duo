@@ -86,6 +86,8 @@ Apple 将 Duo 定义为能连续调整布局的 iPhone。外屏和内屏共用�
 
 ## 各页面要保留什么
 
+[应用设置](https://developer.apple.com/design/human-interface-guidelines/settings)在 Duo 外屏通过工具栏目录定位分组，展开后也能从「我的」侧栏直接定位。两处操作滚动同一张表单，保留当前编辑状态。主题显示预览和选中标记，强调色显示名称和勾选。在「我的」与设置中，六种预设[颜色](https://developer.apple.com/design/human-interface-guidelines/color)随深浅外观和增强对比度变化，继续保存原有颜色值。辅助字号下纵向列出选项，允许名称换行。
+
 浏览历史按本地日期分组，时间和进度分别显示。列表点标题进入详情，点续读按钮回到原位置。网格优先续读，长按可看详情。Duo 开合时按可用宽度调整列数，保留查询、勾选和阅读位置。搜索与筛选叠加后，[工具栏](https://developer.apple.com/documentation/swiftui/view/searchpresentationtoolbarbehavior(_:))里的批选仍应可用。全选和移除只作用于当前结果，变更查询或范围时退出批选。单行左滑先显示操作，[确认](https://developer.apple.com/design/human-interface-guidelines/alerts)前显示数量和代表性标题，取消保留原选择。
 
 点漫画页码或小说进度可以打开[面板](https://developer.apple.com/design/human-interface-guidelines/sheets)。用[滑块](https://developer.apple.com/design/human-interface-guidelines/sliders)快速定位，用加减按钮逐页或逐个百分点微调。面板只预览，确认跳转才更新阅读位置。小说外观则即时生效，主题保存成功时用勾选和一次轻触感反馈，关闭触感仍能判断当前主题。
@@ -98,7 +100,7 @@ Apple 将 Duo 定义为能连续调整布局的 iPhone。外屏和内屏共用�
 | 漫画、相册 | 仅在用户阅读模式允许且可读宽度足够时并排。双页按实际分隔区域布局，单张跨页图保留完整观看方式 | 用作品、章节、原始页和半页位置恢复。界面 RTL、作品翻页方向和缩放手势各自独立。旋转不算翻页，触摸取消不记进度 |
 | 小说 | 控制行长，按字体与可读宽度重排，可试双栏。将折叠区放在栏间 | 以原文字符锚点重排，不以旧页号定位。字体到达、控制层显隐和方向请求失败不能改变阅读段落 |
 | 视频、短视频、音声 | 优先 AVKit，画面按原比例，允许用户调整显示。队列可并排或桌面姿态上下排列 | 保留媒体身份、时间、暂停意图、字幕与倍速。换布局不重开流，真的切出短视频才停播。退出和失败各自释放资源，网页播放单独测 |
-| 对话、表单、设置 | 会话列表与正文可分栏，输入附件留在键盘旁。设置使用分组及原生选取器 | 草稿、焦点和回看位置保留，流式更新不强制滚底。授权被拒后就近给出可继续的路径 |
+| 对话、表单、设置 | 会话列表与正文可分栏，输入附件留在键盘旁。设置使用分组表单，主题和强调色可直接点选 | 草稿、焦点和回看位置保留，流式更新不强制滚底。授权被拒后就近给出可继续的路径 |
 
 依据 [Designing for iOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-ios)、[Playing video](https://developer.apple.com/design/human-interface-guidelines/playing-video) 和本仓库公共任务约束。原生系统交互还包括行滑动、长按菜单、系统分享、文件选取、撤销与取消。给仅靠手势才能发现的关键操作提供可见替代。轻触反馈只跟随已经发生的变化。
 

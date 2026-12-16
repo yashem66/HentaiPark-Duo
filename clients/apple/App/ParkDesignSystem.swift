@@ -45,6 +45,45 @@ enum ParkRadii {
     static let large: CGFloat = 24
 }
 
+/// The seed stays portable across platforms and backups. Only the rendered tint adapts to iOS traits.
+struct ParkAccent: Sendable {
+    let seed: UInt32
+    let name: String
+    private let light, dark, highLight, highDark: UInt32
+
+    static let presets = [
+        Self(seed: 0xFFC96442, name: "陶土", light: 0xA94325, dark: 0xFFA082,
+             highLight: 0x7D2912, highDark: 0xFFCEBC),
+        Self(seed: 0xFFB8862F, name: "琥珀", light: 0x865500, dark: 0xFFBE5D,
+             highLight: 0x633D00, highDark: 0xFFE0AA),
+        Self(seed: 0xFF5F8A62, name: "青苔", light: 0x356B3E, dark: 0x8DD69D,
+             highLight: 0x1B4E24, highDark: 0xC1F5C8),
+        Self(seed: 0xFF4F6FB8, name: "靛蓝", light: 0x3D5FA7, dark: 0x93B9FF,
+             highLight: 0x233F84, highDark: 0xCBDEFF),
+        Self(seed: 0xFF8A5C9E, name: "梅紫", light: 0x804698, dark: 0xDAA5F3,
+             highLight: 0x602B7D, highDark: 0xEFD0FF),
+        Self(seed: 0xFFC25878, name: "樱粉", light: 0xA93058, dark: 0xFF9AB8,
+             highLight: 0x83193F, highDark: 0xFFCDDB)
+    ]
+
+    static func color(for seed: UInt32) -> Color {
+        #if os(iOS)
+        if let preset = presets.first(where: { $0.seed == seed }) {
+            return Color(uiColor: UIColor { traits in
+                let highContrast = traits.accessibilityContrast == .high
+                let rgb = traits.userInterfaceStyle == .dark
+                    ? (highContrast ? preset.highDark : preset.dark)
+                    : (highContrast ? preset.highLight : preset.light)
+                return UIColor(red: CGFloat(rgb >> 16 & 255) / 255,
+                               green: CGFloat(rgb >> 8 & 255) / 255,
+                               blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            })
+        }
+        #endif
+        return Color(parkRGB: seed)
+    }
+}
+
 enum ParkPalette {
     static func surface(_ scheme: ColorScheme) -> Color {
         Color(parkRGB: scheme == .dark ? 0x11100F : 0xF5F3EF)
@@ -233,6 +272,7 @@ struct ParkSelectionCount: View {
 
 struct ParkSelectionMark: View {
     let selected: Bool
+    var checkmark: Color = .white
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -241,7 +281,7 @@ struct ParkSelectionMark: View {
             if selected {
                 Image(systemName: "checkmark.circle.fill")
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, Color.accentColor)
+                    .foregroundStyle(checkmark, Color.accentColor)
                     .transition(reduceMotion ? .identity : .scale(scale: 0.7).combined(with: .opacity))
             }
         }
