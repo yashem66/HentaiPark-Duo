@@ -456,12 +456,17 @@ enum InstalledSources {
     }
   }
 
+  private func updateSource(_ item: ProgressSession.SiteUpdate) -> String {
+    if item.isBundled { return tr("内置站点") }
+    return tr(item.thirdParty ? "第三方站点" : "官方站点仓库") + " · " + item.host
+  }
+
   @ViewBuilder private var updateList: some View {
     ForEach(updates) { item in
       Button { pendingUpdate = item } label: {
         VStack(alignment: .leading) {
           Text(item.name + " · " + item.version)
-          Text(tr(item.thirdParty ? "第三方站点" : "官方站点仓库") + " · " + item.host).font(.caption)
+          Text(updateSource(item)).font(.caption)
         }
       }
     }
@@ -600,12 +605,12 @@ enum InstalledSources {
     .alert(tr("更新全部"), isPresented: $applyingUpdates) {
       Button(tr("取消"), role: .cancel) {}
       Button(tr("更新全部")) { Task { await install(updates) } }
-    } message: { Text(updates.map { $0.name + " " + $0.version + " · " + $0.host }.joined(separator: "\n")) }
+    } message: { Text(updates.map { $0.name + " " + $0.version + " · " + updateSource($0) }.joined(separator: "\n")) }
     .alert(tr("更新"), isPresented: Binding(get: { pendingUpdate != nil }, set: { if !$0 { pendingUpdate = nil } }),
            presenting: pendingUpdate) { item in
       Button(tr("取消"), role: .cancel) {}
       Button(tr("更新")) { Task { await install([item]) } }
-    } message: { item in Text(item.name + " " + item.version + " · " + item.host) }
+    } message: { item in Text(item.name + " " + item.version + " · " + updateSource(item)) }
     .task(id: measuring) {
       guard measuring else { return }
       do { try await displayOrder.measure(session, library: library) }

@@ -24,11 +24,19 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
     return try? Data(contentsOf: resources.appendingPathComponent(name))
   }
 
-  func bundledSites() throws -> [(String, String)] {
-    struct Entry: Decodable { let key: String; let name: String }
-    struct Index: Decodable { let sources: [Entry] }
+  fileprivate struct BundledEntry: Decodable {
+    let key, name: String
+    let version, minAppVersion: String?
+  }
+
+  fileprivate func bundledIndex() throws -> [BundledEntry] {
+    struct Index: Decodable { let sources: [BundledEntry] }
     let data = try Data(contentsOf: resources.appendingPathComponent("index.json"))
-    return try JSONDecoder().decode(Index.self, from: data).sources.map { ($0.key, $0.name) }
+    return try JSONDecoder().decode(Index.self, from: data).sources
+  }
+
+  func bundledSites() throws -> [(String, String)] {
+    try bundledIndex().map { ($0.key, $0.name) }
   }
 
   // A backup review must not seed the bundled catalog just to inspect one missing key.
@@ -735,7 +743,15 @@ extension ProgressSession {
   public struct SiteUpdate: Identifiable, @unchecked Sendable {
     public let id, name, version, host: String
     public let thirdParty: Bool
-    fileprivate let change: PluginChange
+    fileprivate enum Change {
+      case repository(PluginChange)
+      case bundled(expected: String)
+    }
+    fileprivate let change: Change
+    public var isBundled: Bool {
+      if case .bundled = change { return true }
+      return false
+    }
   }
 
   public struct RepositorySite: Identifiable, Decodable, Sendable {
@@ -752,19 +768,58 @@ extension ProgressSession {
     }
   }
 
+  // Mirror the core's three-component release format. Never offer a downgrade
+  // or let a packaged script take over a personal plugin with the same key.
+  private static func release(_ version: String?) -> [UInt64]? {
+    guard let version else { return nil }
+    let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 3, parts.allSatisfy({
+      ($0.count == 1 || $0.first != "0") && $0.utf8.allSatisfy { (48...57).contains($0) }
+    }) else { return nil }
+    let numbers = parts.compactMap { UInt64($0) }
+    return numbers.count == 3 ? numbers : nil
+  }
+
   public func siteUpdates(_ library: SourceLibrary) async throws -> ([SiteUpdate], Bool) {
     let root = directory, app = try pluginClientVersion
     return try await run { _, request in
       let service = try library.service(directory: root, request: request)
       let changes = try service.checkAllPluginUpdates(app: app, request: request)
-      let items = try changes.items().compactMap { change -> SiteUpdate? in
+      var withdrawn = Set<String>()
+      var items = try changes.items().compactMap { change -> SiteUpdate? in
         struct Entry: Decodable { let key, version, url: String; let name: String? }
-        struct Existing: Decodable { let origin: String? }
+        struct Existing: Decodable { let key: String; let origin: String? }
         struct Change: Decodable { let entry: Entry?; let existing: Existing }
         let info = try JSONDecoder().decode(Change.self, from: Data(change.description().utf8))
-        guard let entry = info.entry else { return nil }
+        guard let entry = info.entry else { withdrawn.insert(info.existing.key); return nil }
         return SiteUpdate(id: entry.key, name: entry.name ?? entry.key, version: entry.version,
-                          host: URL(string: entry.url)?.host ?? "", thirdParty: info.existing.origin == "url", change: change)
+                          host: URL(string: entry.url)?.host ?? "", thirdParty: info.existing.origin == "url",
+                          change: .repository(change))
+      }
+      // Upgrading the app deliberately leaves installed scripts in place. Include
+      // newer bundled versions in the same review list, even with a partial index.
+      let registry = try service.pluginRegistry(request: request)
+      guard let rows = try JSONSerialization.jsonObject(with: Data(registry.utf8)) as? [String: Any],
+            let installed = rows["sources"] as? [[String: Any]], let client = Self.release(app)
+      else { throw SiteReadError.malformed }
+      let index = try library.bundledIndex()
+      for row in installed {
+        guard let key = row["key"] as? String, !withdrawn.contains(key),
+              row["origin"] == nil || ["builtin", "official"].contains(row["origin"] as? String ?? ""),
+              let entry = index.first(where: { $0.key == key }), let version = entry.version,
+              let minimum = Self.release(entry.minAppVersion), !client.lexicographicallyPrecedes(minimum),
+              let current = Self.release(row["version"] as? String), let next = Self.release(version),
+              current.lexicographicallyPrecedes(next) else { continue }
+        let record = try JSONSerialization.data(withJSONObject: row)
+        let local = SiteUpdate(id: key, name: entry.name, version: version, host: "", thirdParty: false,
+                               change: .bundled(expected: String(decoding: record, as: UTF8.self)))
+        if let i = items.firstIndex(where: { $0.id == key }) {
+          guard !items[i].thirdParty, let remote = Self.release(items[i].version),
+                remote.lexicographicallyPrecedes(next) else { continue }
+          items[i] = local
+        } else {
+          items.append(local)
+        }
       }
       return (items, changes.incomplete())
     }
@@ -774,7 +829,19 @@ extension ProgressSession {
     let root = directory, app = try pluginClientVersion
     try await run { _, request in
       let service = try library.service(directory: root, request: request)
-      let offer = try service.previewPluginChange(change: update.change, app: app, request: request)
+      let offer: PluginOffer
+      switch update.change {
+      case .repository(let change):
+        offer = try service.previewPluginChange(change: change, app: app, request: request)
+      case .bundled(let expected):
+        guard let bytes = library.asset(name: update.id + ".js") else { throw SiteReadError.malformed }
+        offer = try service.previewInstalledPlugin(expected: expected, action: "restore", bundled: bytes,
+                                                   app: app, request: request)
+        struct Manifest: Decodable { let key, version: String }
+        struct Preview: Decodable { let manifest: Manifest }
+        let manifest = try JSONDecoder().decode(Preview.self, from: Data(offer.description().utf8)).manifest
+        guard manifest.key == update.id, manifest.version == update.version else { throw SiteReadError.malformed }
+      }
       try service.confirmPlugin(offer: offer, browser: SiteCookieRecovery(), request: request)
     }
   }

@@ -17,7 +17,7 @@ func siteMessage(_ error: Error) -> String {
   case SourceFailure.Limit: return "响应大小超出限制"
   case SourceFailure.Configuration: return "请求参数无效"
   case SourceFailure.LoginRequired: return "这个站点需要登录后才能浏览"
-  case SourceFailure.ConfirmationRequired: return "站点需要在浏览器中确认后访问"
+  case SourceFailure.ConfirmationRequired, SiteReadError.confirmation: return "站点需要在浏览器中确认后访问"
   case SourceFailure.Cancelled, is CancellationError: return "请求已取消"
   case SourceFailure.Storage: return "无法读取文件，请重试"
   case SourceFailure.Parse, SiteReadError.malformed, is DecodingError: return "站点返回了无效结果"

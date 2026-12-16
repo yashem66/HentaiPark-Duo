@@ -2603,8 +2603,12 @@ private struct HomeRefresh: ViewModifier {
     let revision: Int
     @StateObject private var prompt = SitePrompt()
     @State private var works: [SiteWork] = []
-    @State private var selected: SiteWork?
-    @State private var failed = false
+    private struct Selection: Identifiable {
+        let id: String
+        let preview: SiteWork?
+    }
+    @State private var selected: Selection?
+    @State private var failure: String?
     @State private var retry = 0
     @State private var manualRetry = false
     @State private var loading = true
@@ -2619,6 +2623,12 @@ private struct HomeRefresh: ViewModifier {
     @State private var paused = false
     @State private var cursorHistory = Set<String>()
     @Environment(\.sizeCategory) private var textSize
+
+    // Snapshots only carry display fields. A detail request may use a preview
+    // only after this site's live page has supplied its full listing context.
+    private func open(_ work: SiteWork) {
+        selected = Selection(id: work.id, preview: seenIDs.contains(work.id) ? work : nil)
+    }
 
     private var placeholder: String {
         switch site.mediaType {
@@ -2636,7 +2646,7 @@ private struct HomeRefresh: ViewModifier {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(works) { work in
-                        Button { selected = work } label: {
+                        Button { open(work) } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ShelfCover(session: session, source: site.key, address: work.cover ?? "", placeholder: placeholder)
                                     .frame(height: 140).background(Color.secondary.opacity(0.08))
@@ -2649,7 +2659,7 @@ private struct HomeRefresh: ViewModifier {
                     // Keep the continuation trigger at the end of the horizontal
                     // shelf.  An onAppear outside this scroll view fires while the
                     // shelf is merely mounted and can request every page at once.
-                    if !failed {
+                    if failure == nil {
                         ParkAutoLoadFooter(hasNext: hasNext, loading: loadingMore, paused: paused,
                                            error: nil, totalLoaded: works.count, tr: tr) {
                             guard hasNext, !loadingMore else { return }
@@ -2659,8 +2669,8 @@ private struct HomeRefresh: ViewModifier {
                     }
                 }
             }
-            if failed {
-                Text(tr("加载失败"))
+            if let failure {
+                Text(tr(failure))
                 Button(tr("重试")) {
                     manualRetry = true
                     appendRevision = 0
@@ -2672,17 +2682,17 @@ private struct HomeRefresh: ViewModifier {
             let identity = "\(site.key)|\(site.entryFeed?.key ?? "")|\(locale)"
             if incognito { HomePreviewCache.clear(site: site.key) }
             if append {
-                guard hasNext, !loadingMore else { return }
+                guard hasNext else { return }
                 loadingMore = true
             } else {
-                failed = false
+                failure = nil
                 loading = true
+                loadingMore = false
+                seenIDs.removeAll()
                 if !incognito, let cached = HomePreviewCache.load(site: site.key, identity: identity) {
                     works = cached
-                    seenIDs = Set(cached.map(\.id))
                 } else {
                     works = []
-                    seenIDs.removeAll()
                 }
                 loadedRevision = revision
                 pageNumber = 1
@@ -2711,15 +2721,13 @@ private struct HomeRefresh: ViewModifier {
                     page = try await fetch(nil)
                 }
                 try Task.checkCancellation()
-                let incoming = (page.items + page.sections.flatMap(\.items))
-                    .filter { seenIDs.insert($0.id).inserted }
+                let incoming = page.items.filter { seenIDs.insert($0.id).inserted }
                 if append {
                     works.append(contentsOf: incoming)
                     pageNumber += 1
                 } else {
-                    seenIDs.removeAll()
-                    seenIDs.formUnion(incoming.map(\.id))
-                    if !incoming.isEmpty { works = incoming }
+                    works = incoming
+                    if works.isEmpty && !incognito { HomePreviewCache.clear(site: site.key) }
                     pageNumber = 1
                 }
                 if let nextCursor = page.cursor, cursorHistory.contains(nextCursor) {
@@ -2738,12 +2746,12 @@ private struct HomeRefresh: ViewModifier {
             } catch {
                 if !Task.isCancelled {
                     // A safe snapshot remains readable while the refresh can be retried.
-                    failed = true
+                    failure = siteMessage(error)
                 }
             }
         }.siteConfirmation(prompt, tr: tr)
         .sheet(item: $selected) { work in
-            SiteDetails(session: session, library: library, site: site, workId: work.id, preview: work, locale: locale,
+            SiteDetails(session: session, library: library, site: site, workId: work.id, preview: work.preview, locale: locale,
                         incognito: incognito, tr: tr, close: { selected = nil })
             #if os(macOS)
             .frame(minWidth: 440, minHeight: 360)

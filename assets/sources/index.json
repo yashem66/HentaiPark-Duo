@@ -26,7 +26,7 @@
     {
       "key": "risu_realm",
       "name": "RisuRealm",
-      "version": "0.0.5",
+      "version": "0.0.6",
       "minAppVersion": "0.14.0",
       "type": "tavern",
       "category": "tavern",

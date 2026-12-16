@@ -52,12 +52,20 @@
     return /(?:\+18|🔞|\bnsfw\b)/i.test(text);
   }
 
-  function cardItem(card, base, requestedKind) {
+  function cardItem(link, base, requestedKind) {
     let url;
-    try { url = new URL(card.getAttribute('href'), base); } catch (_) { return null; }
+    try { url = new URL(link.getAttribute('href'), base); } catch (_) { return null; }
     if (url.hostname !== 'realm.risuai.net') return null;
     const match = /^\/character\/([A-Fa-f0-9-]{16,100})\/?$/.exec(url.pathname);
     if (!match) return null;
+    // 新版卡片的链接覆盖整个容器，标题和缩略图与链接平级。旧版仍从链接内读取。
+    let card = link;
+    if (!link.querySelector('h2') && link.getAttribute('aria-label')) {
+      const parent = link.parentElement;
+      if (!parent || parent.querySelectorAll('a[href^="/character/"]').length !== 1 ||
+          parent.querySelectorAll('h2').length !== 1) return null;
+      card = parent;
+    }
     const title = Park.html.text(card.querySelector('h2'));
     if (!title) return null;
     const tags = tagsOf(card);
@@ -210,7 +218,7 @@
     },
     key: 'risu_realm',
     name: 'RisuRealm',
-    version: '0.0.5',
+    version: '0.0.6',
     minAppVersion: '0.14.0',
     type: 'tavern',
     category: 'tavern',
