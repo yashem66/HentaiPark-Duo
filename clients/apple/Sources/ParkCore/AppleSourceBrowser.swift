@@ -282,6 +282,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private var syncSession = false
   private var documentURL: URL?
   private var recovering = false
+  private var challengedDocument = false
   private var challengeRetried = false
   private var submittedGeneration: Int?
   private var submissions = 0
@@ -325,6 +326,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     ready = false
     reusable = false
     recovering = false
+    challengedDocument = false
     challengeRetried = false
     submittedGeneration = nil
     submissions = 0
@@ -432,11 +434,11 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     runNext()
   }
 
-  private func runNext() {
+  private func runNext(verifiedRead: Bool = false) {
     guard ready, !closed, current == nil, !queue.isEmpty else { return }
     let job = queue.removeFirst()
     current = job
-    view.callAsyncJavaScript(Self.script, arguments: ["payload": job.payload],
+    view.callAsyncJavaScript(Self.script, arguments: ["payload": job.payload, "verifiedRead": verifiedRead],
                              in: nil, in: .defaultClient) { [weak self] result in
       guard let self, self.current?.id == job.id else { return }
       let raw = (try? result.get() as? String) ?? #"{"error":"NETWORK"}"#
@@ -546,7 +548,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       }
       value["cookies"] = headers
       value["userAgent"] = agent as? String
-      reusable = !recovering
+      reusable = !recovering && !view.isLoading
       let encoded = try? JSONSerialization.data(withJSONObject: value)
       complete(id, encoded.map { String(decoding: $0, as: UTF8.self) } ?? raw)
     }
@@ -649,7 +651,20 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       close(#"{"error":"BLOCKED"}"#)
       return
     }
-    status = (response.response as? HTTPURLResponse)?.statusCode ?? 200
+    let http = response.response as? HTTPURLResponse
+    status = http?.statusCode ?? 200
+    if status == 403, http?.value(forHTTPHeaderField: "cf-mitigated") == "challenge",
+       syncSession, documentURL != nil, !recovering, let id = queue.first?.id {
+      challengedDocument = http?.url == documentURL
+      // A challenge can itself stall before didFinish. Preserve its explicit
+      // verification result if the same navigation is still pending at the deadline.
+      let version = generation
+      DispatchQueue.main.asyncAfter(deadline: requestDeadline - 2) { [weak self] in
+        guard let self, !self.closed, self.generation == version, self.queue.first?.id == id,
+              self.status == 403, self.view.isLoading else { return }
+        self.rejectDocument(blocked: false, confirmation: true)
+      }
+    }
     decisionHandler(.allow)
   }
 
@@ -659,6 +674,18 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     ready = false
     status = 200
     if let job = current { complete(job.id, #"{"error":"CONNECTION"}"#) }
+  }
+
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    // A slow image or subframe can hold didFinish beyond the request deadline.
+    // Only ordinary same-origin document reads may use the parsed page early.
+    guard !closed, navigation === activeNavigation, syncSession, documentURL != nil,
+          !recovering, !challengeRetried, status == 200, let id = queue.first?.id else { return }
+    let version = generation
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+      guard let self, self.generation == version, let job = self.queue.first, job.id == id else { return }
+      self.inspectDocument(job, stable: false, duringLoad: true)
+    }
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -679,12 +706,26 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     inspectMediaDocument(until: documentDeadline)
   }
 
-  private func inspectDocument(_ job: Job, stable: Bool, turnstileSince: DispatchTime? = nil) {
+  private func inspectDocument(_ job: Job, stable: Bool, turnstileSince: DispatchTime? = nil,
+                               duringLoad: Bool = false) {
     guard !closed, queue.first?.id == job.id else { return }
+    if duringLoad {
+      guard view.isLoading, allowed(view.url), DispatchTime.now() < requestDeadline - 1 else { return }
+    }
     let version = generation
     let script = #"""
       if (document.contentType !== 'text/html') return null;
-      if (document.readyState && document.readyState !== 'complete') return 'LOADING';
+      const {confirmation, allowChallenge} = JSON.parse(payload);
+      let parsing = false;
+      if (duringLoad) {
+        if (confirmation) return null;
+        // Interactive alone can precede deferred scripts and DOMContentLoaded.
+        const navigation = performance.getEntriesByType('navigation')[0];
+        parsing = allowChallenge !== false && document.readyState === 'loading' &&
+          navigation?.responseEnd > 0 && !!document.querySelector('script[src]');
+        if (!parsing && (document.readyState !== 'interactive' || !(navigation?.domContentLoadedEventEnd > 0) ||
+            !document.body?.innerText.trim())) return 'LOADING';
+      } else if (document.readyState && document.readyState !== 'complete') return 'LOADING';
       const html = document.documentElement?.outerHTML || '';
       const firewallBlocked = status === 403 && /cf-error-details/i.test(html) &&
         /you have been blocked|why have i been blocked|error(?:\s+code)?[\s:]*10(?:0[69]|20)\b/i.test(html.replace(/<[^>]+>/g, ' '));
@@ -696,7 +737,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
          (/cloudflare/i.test(html) && /^(?:请稍候|請稍候|请稍等|請稍等|しばらくお待ちください|잠시만 기다리세요|Un momento|Einen Moment|Один момент|لحظة واحدة)[\s.…!！]*$/i.test(title)));
       if (/(?:window\.)?_cf_chl_opt\s*=|\bid\s*=\s*["'](?:challenge-form|cf-challenge-running)["']/i.test(html) ||
           verificationTitle) return 'CONFIRM';
-      const {selector, readySelector} = JSON.parse(payload).confirmation || {};
+      const {selector, readySelector} = confirmation || {};
       let confirmationRequired = false;
       let _hiddenGate = false;
       try {
@@ -734,6 +775,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         }
       }
       catch { return JSON.stringify({error:'CONFIG'}); }
+      if (parsing) return 'PARSING';
       const bytes = new TextEncoder().encode(html);
       if (bytes.length > 16777216) return JSON.stringify({error:'LIMIT'});
       const chunks = [];
@@ -742,15 +784,17 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       return JSON.stringify({status, url:location.href, confirmationRequired, _hiddenGate,
         headers:{'content-type':'text/html; charset=utf-8'},bodyBase64:btoa(chunks.join(''))});
       """#
-    view.callAsyncJavaScript(script, arguments: ["status": status, "payload": job.payload],
+    view.callAsyncJavaScript(script, arguments: ["status": status, "payload": job.payload, "duringLoad": duringLoad],
                              in: nil, in: .defaultClient) { [weak self] result in
       guard let self, !self.closed, self.generation == version, self.queue.first?.id == job.id else { return }
+      if duringLoad && (!self.view.isLoading || !self.allowed(self.view.url)) { return }
       if let raw = try? result.get() as? String {
         if raw == "BLOCKED" {
           self.rejectDocument(blocked: true, confirmation: false)
           return
         }
         if raw == "CONFIRM" || raw == "TURNSTILE" {
+          guard !duringLoad else { return }
           let firstSeen = raw == "TURNSTILE" ? (turnstileSince ?? .now()) : turnstileSince
           let waitLimit = raw == "TURNSTILE" ? min(self.documentDeadline, (firstSeen ?? .now()) + 10) : self.documentDeadline
           if DispatchTime.now() < waitLimit {
@@ -763,21 +807,31 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           self.rejectDocument(blocked: false, confirmation: true)
           return
         }
-        let loading = raw == "LOADING"
+        // After a verified GET, a blocking script can hold the parser even after
+        // the response ended. Read the original URL once, without following redirects.
+        if raw == "PARSING", self.challengedDocument, !self.challengeRetried,
+           self.status == 200, self.view.url == self.documentURL {
+          self.challengeRetried = true
+          self.ready = true
+          self.runNext(verifiedRead: true)
+          return
+        }
+        let loading = raw == "LOADING" || raw == "PARSING"
         if loading || (!stable && (200..<300).contains(self.status)) {
-          guard DispatchTime.now() < self.documentDeadline else {
+          guard duringLoad || DispatchTime.now() < self.documentDeadline else {
             self.close(#"{"error":"RECEIVE_TIMEOUT"}"#)
             return
           }
-          DispatchQueue.main.asyncAfter(deadline: .now() + (loading ? 0.25 : 0.5)) { [weak self] in
+          let delay = loading ? (duringLoad ? 1.0 : 0.25) : 0.5
+          DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.generation == version else { return }
-            self.inspectDocument(job, stable: !loading, turnstileSince: turnstileSince)
+            self.inspectDocument(job, stable: !loading, turnstileSince: turnstileSince, duringLoad: duringLoad)
           }
           return
         }
         self.current = self.queue.removeFirst()
         self.finishRead(job.id, raw)
-      } else {
+      } else if !duringLoad {
         self.ready = true
         self.runNext()
       }
@@ -876,7 +930,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     const controller = globalThis.controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), p.timeoutMs || 30000);
     try {
-      const redirect = p.redirect === 'error' ? 'manual' : 'follow';
+      const redirect = verifiedRead || p.redirect === 'error' ? 'manual' : 'follow';
       const r = await fetch(p.url, {
         method: p.method, headers: p.headers, body: p.body ?? undefined,
         credentials: p.credentials || 'include', redirect,
