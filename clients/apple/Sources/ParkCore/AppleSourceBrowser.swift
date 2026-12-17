@@ -138,7 +138,10 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   }
   private let proxy: URL?
 
-  init?(proxy address: String) {
+  private let diagnostics: URL?
+
+  init?(proxy address: String, diagnostics: URL? = nil) {
+    self.diagnostics = diagnostics
     do { proxy = try SiteBrowserNetwork.proxy(address) }
     catch { return nil }
     observeLifecycle()
@@ -186,8 +189,33 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     admission.unlock()
     func run(until end: DispatchTime) -> String {
       if isInterrupted(id) { return cancelledResult }
-      return perform(source: source, id: id, input: input, payload: payload, origin: origin,
-                     url: url, domains: domains, deadline: end)
+      let result = perform(source: source, id: id, input: input, payload: payload, origin: origin,
+                           url: url, domains: domains, deadline: end)
+      if let diagnostics {
+        // Never pass a browser payload, URL or error text to the journal.
+        let outcome: AppleReadOutcome
+        if result.utf8.count < 4096,
+           let reply = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any] {
+          if reply["confirmationRequired"] as? Bool == true { outcome = .confirmation }
+          else if reply["firewallBlocked"] as? Bool == true { outcome = .blocked }
+          else {
+            switch reply["error"] as? String {
+            case "TIMEOUT": outcome = .timeout
+            case "RECEIVE_TIMEOUT": outcome = .receiveTimeout
+            case "DNS": outcome = .dns
+            case "BLOCKED": outcome = .blocked
+            case "CANCELLED": outcome = .cancelled
+            case "CONNECTION": outcome = .connection
+            case nil: outcome = .success
+            default: outcome = .network
+            }
+          }
+        } else { outcome = .success }
+        Task {
+          await AppleRuntimeDiagnostics.shared.browser(diagnostics, site: source, started: start, outcome: outcome)
+        }
+      }
+      return result
     }
     let raw = run(until: deadline)
     guard input["foregroundRecovery"] as? Bool == true, input["mediaSession"] == nil,
@@ -242,6 +270,11 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           page = BrowserPage(origin: url, domains: domains, media: session != nil, proxy: self.proxy)
         }
         if let session { self.mediaPages[session] = page }
+        if let diagnostics = self.diagnostics {
+          page.onChallenge = {
+            Task { await AppleRuntimeDiagnostics.shared.challenge(diagnostics, site: source) }
+          }
+        }
         page.start(input: input, deadline: deadline)
       }
       self.pages[id] = page
@@ -304,6 +337,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private var recovering = false
   private var challengedDocument = false
   private var verificationFrameAt: DispatchTime?
+  var onChallenge: (() -> Void)?
+  private var pendingChallenge = false
+  private var committedAt = DispatchTime.now()
   private static let challengeWait: TimeInterval = 22
   private static let widgetWait: TimeInterval = 10
   private var challengeRetried = false
@@ -342,6 +378,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     reusable = false
     recovering = false
     challengedDocument = false
+    pendingChallenge = false
     challengeRetried = false
     submittedGeneration = nil
     submissions = 0
@@ -675,15 +712,19 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     }
     let http = response.response as? HTTPURLResponse
     status = http?.statusCode ?? 200
+    pendingChallenge = false
     if status == 403, http?.value(forHTTPHeaderField: "cf-mitigated") == "challenge",
        syncSession, documentURL != nil, !recovering, let id = queue.first?.id {
       challengedDocument = http?.url == documentURL
-      // A challenge can itself stall before didFinish. Preserve its explicit
-      // verification result if the same navigation is still pending at the deadline.
-      let version = generation
+      // A verification redirect can start but never receive a response. WebKit
+      // resets status in didStart. Keep the last confirmed challenge until a new
+      // main-frame response arrives. Never replay a timed-out request.
+      pendingChallenge = true
+      onChallenge?()
       DispatchQueue.main.asyncAfter(deadline: requestDeadline - 2) { [weak self] in
-        guard let self, !self.closed, self.generation == version, self.queue.first?.id == id,
-              self.status == 403, self.view.isLoading else { return }
+        guard let self, !self.closed, self.pendingChallenge, self.queue.first?.id == id,
+              self.view.isLoading else { return }
+        self.status = 403
         self.rejectDocument(blocked: false, confirmation: true)
       }
     }
@@ -704,8 +745,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     // This includes a GET retried as a navigation after a verification response.
     guard !closed, navigation === activeNavigation, syncSession, documentURL != nil,
           !recovering, status == 200, let id = queue.first?.id else { return }
+    committedAt = .now()
     let version = generation
-    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+    DispatchQueue.main.asyncAfter(deadline: committedAt + 1.5) { [weak self] in
       guard let self, self.generation == version, let job = self.queue.first, job.id == id else { return }
       self.inspectDocument(job, stable: false, duringLoad: true)
     }
@@ -746,8 +788,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         // Interactive alone can precede deferred scripts and DOMContentLoaded.
         const navigation = performance.getEntriesByType('navigation')[0];
         parsing = allowChallenge !== false && document.readyState === 'loading' &&
-          navigation?.responseEnd > 0 && !!document.querySelector('script[src]');
-        if (!parsing && (document.readyState !== 'interactive' || !(navigation?.domContentLoadedEventEnd > 0) ||
+          navigation?.responseEnd > 0;
+        if (!parsing && (!['interactive', 'complete'].includes(document.readyState) || !(navigation?.domContentLoadedEventEnd > 0) ||
             !document.body?.innerText.trim())) return 'LOADING';
       } else if (document.readyState && document.readyState !== 'complete') return 'LOADING';
       const html = document.documentElement?.outerHTML || '';
@@ -838,11 +880,12 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           self.rejectDocument(blocked: false, confirmation: true)
           return
         }
-        // Both a challenged navigation and a fetch that required a navigation
-        // can stall in a synchronous script. Consume the queued GET once, using
+        // A stylesheet can also block an inline script before any script[src]
+        // appears. Once the response ended, consume the queued GET once, using
         // the complete response rather than a partial DOM. No redirects or
         // further challenge navigation are permitted on this read.
-        if raw == "PARSING", self.challengedDocument || self.challengeRetried,
+        if raw == "PARSING", DispatchTime.now() >= self.committedAt + 4,
+           self.challengedDocument || self.challengeRetried,
            self.status == 200, self.view.url == self.documentURL {
           self.challengeRetried = true
           self.ready = true
@@ -949,6 +992,10 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     switch (error as? URLError)?.code {
     case .cancelled: code = "CANCELLED"
     case .cannotFindHost, .dnsLookupFailed: code = "DNS"
+    case .timedOut where pendingChallenge:
+      status = 403
+      rejectDocument(blocked: false, confirmation: true)
+      return
     case .timedOut: code = "RECEIVE_TIMEOUT"
     case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet: code = "CONNECTION"
     case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,

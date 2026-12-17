@@ -541,6 +541,7 @@ public actor ProgressSession {
         await AuthorPlaylistFiles.shared.changingPrivacy(directory, begin: true)
         do { try await run { store, _ in try store.savePreference(name: "incognito", json: enabled ? "true" : "false") } }
         catch { await AuthorPlaylistFiles.shared.changingPrivacy(directory, begin: false); throw error }
+        await AppleRuntimeDiagnostics.shared.setIncognito(directory, enabled: enabled)
         await AuthorPlaylistFiles.shared.changingPrivacy(directory, begin: false)
     }
 

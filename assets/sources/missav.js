@@ -1,4 +1,7 @@
 /* MissAV: only parse page data. Packed media strings are decoded without eval. */
+(() => {
+// 只在同一插件实例中向紧接着的播放交接一次，重试、换作品或过期都重新请求。
+let pendingMedia;
 Park.register({
   i18n: {
     "zh-Hant": {"MissAV 返回 HTTP {value0}": "MissAV 傳回 HTTP {value0}", "发行日期": "發行日期", "收藏最多": "收藏最多", "真人成人视频，支持多清晰度播放与安卓离线下载": "真人成人影片，支援多畫質播放與 Android 離線下載"},
@@ -11,7 +14,7 @@ Park.register({
   },
   key: 'missav',
   name: 'MissAV',
-  version: '0.0.15', minAppVersion: '0.13.6',
+  version: '0.0.16', minAppVersion: '0.13.6',
   type: 'video',
   category: 'jav',
   color: '#EF4444',
@@ -270,8 +273,7 @@ Park.register({
     return candidates;
   },
 
-  mediaSources(html) {
-    const candidates = this.packedMedia(html);
+  mediaSources(candidates) {
     const found = new Map();
     for (const payload of candidates) {
       for (const match of payload.matchAll(/https:\/\/[^'"\s;]+\/(\d{3,4})p\/[^'"\s;]+\.m3u8(?:\?[^'"\s;]*)?/g)) {
@@ -345,6 +347,7 @@ Park.register({
   },
 
   async detail(id) {
+    pendingMedia = undefined;
     id = this.validId(id);
     const {html, doc} = await this.getPage('/cn/' + id);
     const meta = key => { const el = doc.querySelector(`meta[property="${key}"]`); return el ? el.getAttribute('content') || '' : ''; };
@@ -364,22 +367,35 @@ Park.register({
     const seconds = Number(meta('og:video:duration')) || 0;
     const editionTags = [...doc.querySelectorAll('.space-y-2 a[href]')]
       .map(a => a.getAttribute('href') || '').filter(url => /\/cn\/(?:chinese-subtitle|english-subtitle|uncensored-leak|uncensored)(?:[?#]|$)/.test(url)).join(' ');
+    const data = this.playbackData(html);
+    if ((data.master || data.sources.length) && data.sources.length <= 32 &&
+        (data.master || '').length <= 8192 && data.sources.every(row => row.url.length <= 8192))
+      pendingMedia = {id, time: Date.now(), ...data};
     return {id, title, cover: meta('og:image'), coverAspect: 16/9, url: this.BASE + '/cn/' + id,
       ...this.identity(id, editionTags),
       variants: this.variants(doc, id, title, meta('og:image')),
       authors: actors, description: meta('og:description'), uploaded: time ? time.getAttribute('datetime').slice(0,10) : '',
       duration: seconds ? `${Math.floor(seconds/3600)}:${String(Math.floor(seconds/60)%60).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}` : '',
       tags: tags.length ? [{namespace: 'tag',label: '标签',tags}] : [],
-      qualities: this.mediaSources(html).map(s => s.quality)};
+      qualities: data.sources.map(s => s.quality)};
+  },
+
+  playbackData(html) {
+    const candidates = this.packedMedia(html);
+    const master = candidates.map(payload =>
+      (payload.match(/https:\/\/[^'"\s;]+\/playlist\.m3u8(?:\?[^'"\s;]*)?/) || [])[0]).find(Boolean);
+    return {master, sources: this.mediaSources(candidates)};
   },
 
   async videos(id) {
-    const {html} = await this.getPage('/cn/' + this.validId(id));
+    id = this.validId(id);
+    const pending = pendingMedia;
+    pendingMedia = undefined;
+    const age = Date.now() - pending?.time;
+    const recent = pending?.id === id && age >= 0 && age < 30000 ? pending : null;
     const wanted = Number(this.config.quality) || 1080;
-    const master = this.packedMedia(html).map(payload =>
-      (payload.match(/https:\/\/[^'"\s;]+\/playlist\.m3u8(?:\?[^'"\s;]*)?/) || [])[0]).find(Boolean);
+    const {master, sources} = recent || this.playbackData((await this.getPage('/cn/' + id)).html);
     if (master) return [{url: master, quality: wanted, label: `${wanted}P`, format: 'hls', preferred: true}];
-    const sources = this.mediaSources(html);
     if (!sources.length) throw Park.error('UNSUPPORTED', '此影片没有可用的 HLS 清晰度');
     const preferred = (sources.find(source => source.quality <= wanted) || sources[0]).quality;
     return sources.map(source => ({...source, label: `${source.quality}P`, format: 'hls', preferred: source.quality === preferred}));
@@ -388,3 +404,4 @@ Park.register({
 
 // 更新订阅维度由本站插件声明，保留原有浏览入口。
 Park.enableUpdateSubscriptions(Park.__pending, {"dimensions":[{"key":"search","label":"搜索关键词","hint":"输入作品、作者或话题关键词"},{"key":"filter","label":"标签或作者筛选","hint":"从详情页标签菜单添加"},{"key":"code","label":"完整番号","hint":"请输入完整番号，例如 ABP-123"},{"key":"series","label":"站点系列","hint":"请使用详情页的系列链接"}],"seriesPattern":"^/(?:dm\\d*/)?cn/series/[^?#]+$","searchFilters":{"sort":"published_at"}});
+})();

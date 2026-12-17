@@ -90,6 +90,9 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   private var preparingAsset: AVURLAsset?
   private var preparingPlayer: AVPlayer?
   private var statusObservation: NSKeyValueObservation?
+  private var diagnostics: PlaybackDiagnostics?
+  private var firstWait: TimeInterval?
+  private var started = false
   private var identity = UUID()
   private var bundleKey: ChapterKey?
   private var key: ChapterKey?
@@ -126,6 +129,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     saveFailed = false
     var opened: ProgressSession?
     var acquired: PlaybackSession?
+    var preparation: PlaybackDiagnostics?
     do {
       await closed?.value
       try Task.checkCancellation()
@@ -145,6 +149,9 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
         try Task.checkCancellation()
         guard generation == identity else { throw CancellationError() }
         if let web = choices.webPlayback() {
+          let log = incognito ? nil : await session.playbackDiagnostics(site: key.source, web: true)
+          guard identity == generation, !Task.isCancelled else { throw CancellationError() }
+          diagnostics = log
           options = []
           selectedLine = nil
           self.session = session
@@ -162,6 +169,8 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
           } ?? lines.firstIndex(where: { $0.preferred }) ?? 0
         options = lines
         selectedLine = index
+        if !incognito { preparation = await session.playbackDiagnostics(site: key.source, web: false) }
+        guard identity == generation, !Task.isCancelled else { throw CancellationError() }
         route = try await session.stream(choices, index: Int32(index))
       } else {
         route = try await session.offlineVideo(key)
@@ -213,15 +222,25 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
       self.savedDuration = previous.flatMap { $0.durationSeconds > 0 ? $0.durationSeconds : nil }
       self.stamp = previous?.positionUpdatedMs ?? 0
       self.lastPosition = start
+      diagnostics = preparation
+      diagnostics?.record(.ready)
       self.player = player
       statusObservation = player.observe(\.timeControlStatus, options: [.new]) {
         [weak self] player, _ in
         Task { @MainActor [weak self, weak player] in
           guard let self, let player, self.player === player else { return }
           if player.timeControlStatus == .paused {
+            self.firstWait = nil
             PlaybackFocus.shared.release(self)
             VoiceRemoteControls.shared.refresh(self)
           } else {
+            if !self.started && player.timeControlStatus == .playing {
+              self.started = true
+              self.diagnostics?.record(.playing)
+            } else if !self.started && self.firstWait == nil {
+              self.firstWait = ProcessInfo.processInfo.systemUptime
+              self.diagnostics?.record(.waiting)
+            }
             do { try PlaybackFocus.shared.claim(self, spoken: false) } catch {
               self.fail()
             }
@@ -235,6 +254,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
       var reason = error
       do { try acquired?.checkStream() } catch { reason = error }
       acquired?.revoke()
+      if identity == generation, !Task.isCancelled { preparation?.record(.failed, error: reason) }
       if identity == generation && !Task.isCancelled, let failure = reason as? SourceFailure {
         failureMessage = playbackMessage(failure)
       }
@@ -317,6 +337,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   }
 
   func setIncognito(_ enabled: Bool) {
+    if enabled { diagnostics = nil }
     incognito = enabled
     if let time = player?.currentTime().seconds {
       lastPosition = playbackSeconds(time, duration: duration)
@@ -324,19 +345,42 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     }
   }
 
+  func webDocumentReady() {
+    if web != nil { diagnostics?.record(.ready) }
+  }
+
   func tick() {
     guard player?.currentItem?.status != .failed else { fail(); return }
+    // Only shorten the initial stall prediction for a requested, buffered start.
+    // Never start a paused/preloaded item or seek across a gap.
+    if !started, let firstWait, ProcessInfo.processInfo.systemUptime - firstWait >= 4,
+       let player, player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+       player.reasonForWaitingToPlay == .toMinimizeStalls, player.rate > 0,
+       let item = player.currentItem, item.status == .readyToPlay, item.duration.isNumeric {
+      let now = item.currentTime()
+      if item.loadedTimeRanges.contains(where: {
+        let span = $0.timeRangeValue
+        return span.containsTime(now) && CMTimeSubtract(span.end, now).seconds >= 3
+      }) {
+        player.playImmediately(atRate: player.rate)
+        self.firstWait = nil
+      }
+    }
     checkpoint()
   }
 
-  func fail() {
+  func fail(timeout: Bool = false) {
     guard !failed else { return }
+    var reason = player?.currentItem?.error
     var confirmationSource: String?
     do { try route?.checkStream() }
     catch {
+      reason = error
       failureMessage = playbackMessage(error)
       if case SourceFailure.ConfirmationRequired = error { confirmationSource = key?.source }
     }
+    if timeout { failureMessage = "请求超时" }
+    diagnostics?.record(timeout ? .timeout : .failed, error: reason)
     failed = true
     close(preserveLines: true, confirmationSource: confirmationSource)
   }
@@ -348,6 +392,9 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     identity = UUID()
     statusObservation?.invalidate()
     statusObservation = nil
+    firstWait = nil
+    started = false
+    diagnostics = nil
     cancelPreparation()
     player?.currentItem?.cancelPendingSeeks()
     player?.replaceCurrentItem(with: nil)
@@ -1277,6 +1324,11 @@ struct MovieReader: View {
         )
         .allowsHitTesting(
           webReady && !webFailed && !playback.webPaused && !obscured && phase == .active)
+        .task(id: webReady) {
+          if webReady { playback.webDocumentReady(); return }
+          do { try await Task.sleep(nanoseconds: 45_000_000_000) } catch { return }
+          if !Task.isCancelled, !webReady, !webFailed, playback.web === web { playback.fail(timeout: true) }
+        }
         if webFailed {
           Button(tr("媒体播放失败") + " · " + tr("重试")) { retry += 1 }
         } else if !webReady {

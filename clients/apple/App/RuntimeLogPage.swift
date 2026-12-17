@@ -26,18 +26,23 @@ private struct RuntimeText: FileDocument {
         busy=true;defer { busy=false }
         do {
             if let scope { try await session.setDebugScope(scope) }
-            report=try await session.runtimeReport();failed=false
+            report=try await session.runtimeReport(InstalledSources.library);failed=false
         } catch { if !Task.isCancelled { failed=true } }
     }
     var body: some View {
         VStack(alignment:.leading) {
             HStack { Text(tr("运行日志")).font(.headline); Spacer(); Button(tr("关闭")) { dismiss() } }
             if let r=report {
-                Text(tr(r.active ? "已开启，仅本次运行有效" : (r.scheduled ? "将在下次启动时开启" : "已关闭")))
+                HStack {
+                    Text(tr("debug 日志"))
+                    Spacer()
+                    Text(tr(r.active ? "已开启，仅本次运行有效" : (r.scheduled ? "将在下次启动时开启" : "已关闭")))
+                        .foregroundStyle(.secondary)
+                }
                 Toggle(tr("脱敏模式"),isOn:Binding(get:{r.redacted},set:{enabled in
                     guard !busy else{return};busy=true
                     Task{defer{busy=false};do{
-                        try await session.setRedactedLogs(enabled);report=try await session.runtimeReport();failed=false
+                        try await session.setRedactedLogs(enabled);report=try await session.runtimeReport(InstalledSources.library);failed=false
                     }catch{if !Task.isCancelled{failed=true}}}
                 }))
                 Toggle(tr("长效日志"),isOn:Binding(get:{report?.persistent ?? false},set:{ enabled in
@@ -45,7 +50,7 @@ private struct RuntimeText: FileDocument {
                     busy=true
                     Task {
                         defer {busy=false}
-                        do {try await session.setLogRetention(enabled);report=try await session.runtimeReport();failed=false}
+                        do {try await session.setLogRetention(enabled);report=try await session.runtimeReport(InstalledSources.library);failed=false}
                         catch {if !Task.isCancelled {failed=true}}
                     }
                 }))

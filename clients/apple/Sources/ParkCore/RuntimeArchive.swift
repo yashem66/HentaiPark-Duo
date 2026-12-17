@@ -33,7 +33,7 @@ struct AppleDigestArchive {
     }
     func append(_ line:String) throws {
         let bytes=Data((line+"\n").utf8)
-        guard bytes.count<=120,Self.valid(line) else {throw CocoaError(.fileWriteUnknown)}
+        guard bytes.count<=224,Self.valid(line) else {throw CocoaError(.fileWriteUnknown)}
         _=try ensure(true)
         var length=try size(0)
         if let n=length,n>Self.limit {throw CocoaError(.fileReadCorruptFile)}
@@ -51,13 +51,25 @@ struct AppleDigestArchive {
             try h.seekToEnd();try h.write(contentsOf:bytes)
         }
     }
-    // 旧文件、手改文件也不能让 URL、路径或凭据出现在导出里，只接受完整的固定三字段。
+    // 旧文件、手改文件也不能让 URL、路径或凭据出现在导出里，兼容旧的三字段记录，并严格校验扩展字段。
     private static func valid(_ line:String)->Bool {
-        guard line.utf8.count<=119 else {return false}
+        guard line.utf8.count<=223 else {return false}
         let p=line.split(separator:" ",omittingEmptySubsequences:false)
-        guard p.count==3,p[0].count==20,p[0].hasSuffix("Z"),p[1].hasPrefix("stage="),p[2].hasPrefix("outcome="),
+        guard [3, 5, 7].contains(p.count),p[0].count==20,p[0].hasSuffix("Z"),p[1].hasPrefix("stage="),p[2].hasPrefix("outcome="),
               AppleReadStage(rawValue:String(p[1].dropFirst(6))) != nil,
               AppleReadOutcome(rawValue:String(p[2].dropFirst(8))) != nil else {return false}
+        if p.count >= 5 {
+            guard p[3].hasPrefix("site="), p[4].hasPrefix("action="),
+                  p[3] == "site=-" || AppleDiagnosticSite.versions[String(p[3].dropFirst(5))] != nil,
+                  AppleReadAction(rawValue: String(p[4].dropFirst(7))) != nil else { return false }
+        }
+        if p.count == 7 {
+            for (field, prefix) in [(p[5], "requestId="), (p[6], "elapsedMs=")] {
+                let value = field.dropFirst(prefix.count).utf8
+                guard field.hasPrefix(prefix), (1...8).contains(value.count),
+                      value.allSatisfy({ (48...57).contains($0) }) else { return false }
+            }
+        }
         let timestamp=Array(p[0].utf8)
         guard timestamp.count==20 else{return false}
         for i in 0..<20 {
@@ -85,7 +97,7 @@ struct AppleDigestArchive {
             var end=data.endIndex
             while end>0 {
                 let index=data[..<end].lastIndex(of:10),start=index.map{$0+1} ?? 0
-                if end>start,end-start<=119,let line=String(data:data[start..<end],encoding:.utf8),Self.valid(line) {newest.append(line)}
+                if end>start,end-start<=223,let line=String(data:data[start..<end],encoding:.utf8),Self.valid(line) {newest.append(line)}
                 if newest.count==2000{return Array(newest.reversed())}
                 end=index ?? 0
             }
