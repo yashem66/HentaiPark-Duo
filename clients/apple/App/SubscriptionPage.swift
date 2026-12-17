@@ -8,6 +8,7 @@ import SwiftUI
   let tr: (String) -> String
   let back: () -> Void
   var fromSettings = false
+  @Environment(\.colorScheme) private var scheme
   @State private var showingRecords = false
   private var showsTargets: Bool { !fromSettings || !showingRecords }
   private var showsEvents: Bool { !fromSettings || showingRecords }
@@ -37,6 +38,30 @@ import SwiftUI
   @State private var operation: Task<Void, Never>?
   @State private var status: String?
 
+  private func sectionTitle(_ key: String) -> some View {
+    Text(tr(key)).font(.subheadline.weight(.semibold))
+      .foregroundColor(ParkPalette.onSurfaceVariant(scheme)).textCase(nil)
+  }
+
+  private func subscriptionAction(_ key: String, symbol: String) -> some View {
+    HStack(spacing: ParkGap.m) {
+      Image(systemName: symbol).font(.body.weight(.semibold))
+        .foregroundColor(.accentColor).frame(width: 28).accessibilityHidden(true)
+      Text(tr(key)).foregroundColor(.primary)
+        .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+      Spacer(minLength: 0)
+      Image(systemName: "chevron.forward").font(.caption.bold())
+        .foregroundColor(ParkPalette.onSurfaceVariant(scheme)).accessibilityHidden(true)
+    }.frame(minHeight: 44).contentShape(Rectangle())
+  }
+
+  private func leave() {
+    if fromSettings && showingRecords {
+      showingRecords = false
+      if !pageStarts.isEmpty { run(page: []) {} }
+    } else { back() }
+  }
+
   var body: some View {
     Group {
       if let target=content,let library=InstalledSources.library{
@@ -53,145 +78,154 @@ import SwiftUI
           destination = nil; retry += 1
         }.id(opened.event.key)
       } else {
-        VStack(alignment: .leading) {
-          HStack {
-            Button(tr("返回")) {
-              if fromSettings && showingRecords {
-                showingRecords = false
-                if !pageStarts.isEmpty { run(page: []) {} }
-              } else { back() }
+        ParkDiscoveryPage(title: tr(fromSettings && showingRecords ? "订阅更新" : "订阅"),
+                          backTitle: tr("返回"), back: leave) {
+          if showsEvents, let data, !data.events.isEmpty {
+            Menu(tr("管理")) {
+              Button(tr("全部标为已读")) { run { try await session.readAllSubscriptionEvents() } }
+              Button(tr("清空订阅更新"), role: .destructive) { clearingEvents = true }
             }
-            Text(tr(showsEvents ? "订阅更新" : "订阅")).font(.headline)
-            Spacer()
-            if showsEvents, let data, !data.events.isEmpty {
-              Menu(tr("管理")) {
-                Button(tr("全部标为已读")) { run { try await session.readAllSubscriptionEvents() } }
-                Button(tr("清空订阅更新"), role: .destructive) { clearingEvents = true }
-              }
-              .accessibilityLabel(tr("管理") + " · " + tr("订阅更新"))
-              .disabled(operation != nil)
-            }
-          }.padding(.horizontal)
-          if showsEvents, let data, !pageStarts.isEmpty || data.events.count > 100 {
-            HStack {
-              if !pageStarts.isEmpty {
-                Button(tr("上一页")) { run(page: Array(pageStarts.dropLast())) {} }
-              }
-              Spacer()
-              if data.events.count > 100 {
-                Button(tr("下一页")) { run(page: pageStarts + [data.events[99]]) {} }
-              }
-            }.disabled(operation != nil).padding(.horizontal)
+            .accessibilityLabel(tr("管理") + " · " + tr("订阅更新"))
+            .disabled(operation != nil)
           }
-          List {
-            if let status { Text(tr(status)) }
-            if let data {
-              if fromSettings && !showingRecords {
-                Button(tr("订阅更新")) { showingRecords = true }
-              }
-              if showsTargets {
-                Picker(tr("自动检查订阅"), selection: Binding(get: { hours }, set: setHours)) {
-                  ForEach(Array(Set([0, 1, 3, 6, 12, 24, hours])).sorted(), id: \.self) { item in
-                    Text(item == 0 ? tr("关闭") : tr("每 {hours} 小时").replacingOccurrences(of: "{hours}", with: String(item))).tag(item)
-                  }
-                }.pickerStyle(.menu).accessibilityIdentifier("subscription-interval").disabled(operation != nil)
-                #if os(iOS)
-                  if scheduler.schedulingFailed { Text(tr("系统未安排后台刷新，仍可手动检查订阅。")) }
-                  Toggle(tr("订阅系统通知"), isOn: Binding(get: { notifications }, set: { value in
-                    run {
-                      if value {
-                        let allowed = try await SubscriptionNotifications.shared.requestPermission()
-                        guard allowed else {
-                          status = "需要通知权限才能发送更新提醒"
-                          return
-                        }
-                      }
-                      try await session.setSubscriptionNotifications(value, preview: false)
-                      notifications = value
-                      if value { try await SubscriptionNotifications.shared.deliver(session) }
+        } content: {
+          VStack(spacing: 0) {
+            if showsEvents, let data, !pageStarts.isEmpty || data.events.count > 100 {
+              HStack {
+                if !pageStarts.isEmpty {
+                  Button(tr("上一页")) { run(page: Array(pageStarts.dropLast())) {} }
+                }
+                Spacer()
+                if data.events.count > 100 {
+                  Button(tr("下一页")) { run(page: pageStarts + [data.events[99]]) {} }
+                }
+              }.disabled(operation != nil).padding(.horizontal)
+            }
+            List {
+              if let status { Text(tr(status)) }
+              if let data {
+                if fromSettings && !showingRecords {
+                  Button(tr("订阅更新")) { showingRecords = true }
+                }
+                if showsEvents {
+                  Section(header: sectionTitle("订阅更新")) {
+                    if data.events.isEmpty {
+                      Label(tr("暂无订阅更新"), systemImage: "bell").frame(minHeight: 44)
                     }
-                  })).disabled(operation != nil)
-                  if notifications {
-                    Toggle(tr("通知中显示内容标题"), isOn: Binding(get: { preview }, set: { value in
-                      run {
-                        try await session.setSubscriptionNotifications(value, preview: true)
-                        preview = value
+                    ForEach(Array(data.events.prefix(100))) { event in
+                      HStack {
+                        Button { run { try await open(event) } } label: {
+                          VStack(alignment: .leading, spacing: ParkGap.xs) {
+                            Text(event.title).font(.body.weight(event.unread ? .semibold : .regular)).foregroundStyle(.primary)
+                            Text(tr(event.unread ? "未读" : "已读")).font(.footnote).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                          }
+                          .multilineTextAlignment(.leading)
+                          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(ParkPressStyle()).disabled(operation != nil)
+                        Button(role: .destructive) { deletingEvent = event } label: {
+                          Image(systemName: "trash").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(tr("删除订阅更新") + " " + event.title)
+                        .buttonStyle(.borderless).disabled(operation != nil)
                       }
-                    })).disabled(operation != nil)
-                  }
-                #endif
-                if operation != nil {
-                  Button(tr("取消")) { operation?.cancel() }
-                } else {
-                  Button(tr("检查订阅更新")) {
-                    run {
-                      guard let library = InstalledSources.library else { throw SiteReadError.malformed }
-                      if try await !session.checkSubscriptions(library, force: true) {
-                        status = "部分订阅检查失败，请查看订阅状态"
-                      }
-                      #if os(iOS)
-                        try await SubscriptionNotifications.shared.deliver(session)
-                      #endif
                     }
                   }
                 }
-              }
-              if showsEvents {
-                if data.events.isEmpty { Text(tr("暂无订阅更新")) }
-                ForEach(Array(data.events.prefix(100))) { event in
-                  HStack {
-                  Button {
-                    run {
-                      try await open(event)
-                    }
-                  } label: {
-                    VStack(alignment: .leading) {
-                      Text(event.title)
-                      Text(tr(event.unread ? "未读" : "已读")).font(.caption)
-                    }
-                  }.buttonStyle(.borderless).disabled(operation != nil)
-                  Spacer()
-                  Button(role: .destructive) { deletingEvent = event } label: {
-                    Image(systemName: "trash")
-                  }.accessibilityLabel(tr("删除订阅更新") + " " + event.title)
-                   .buttonStyle(.borderless).disabled(operation != nil)
-                  }
-                }
-              }
-              if showsTargets {
-                Section(header: Text(tr("订阅状态"))) {
-                  Button(tr("已加入或已关注")){joined=true}
-                  Button(tr("添加订阅")) { editor = SubscriptionDraft(original: nil) }
-                  if data.targets.isEmpty { Text(tr("还没有订阅")) }
-                  ForEach(data.targets) { target in
-                    HStack {
-                      VStack(alignment: .leading) {
-                        Button(target.label){content=target}.buttonStyle(.borderless)
-                        Text(target.error.isEmpty ? tr(target.enabled ? "检查已开启" : "检查已暂停")
-                             : tr("检查失败：{code}").replacingOccurrences(of: "{code}", with: target.error)).font(.caption)
+                if showsTargets {
+                  Section(header: sectionTitle("订阅状态")) {
+                    Button { editor = SubscriptionDraft(original: nil) } label: {
+                      subscriptionAction("添加订阅", symbol: "plus.circle.fill")
+                    }.buttonStyle(ParkPressStyle())
+                    Button { joined = true } label: {
+                      subscriptionAction("已加入或已关注", symbol: "person.2")
+                    }.buttonStyle(ParkPressStyle())
+                    if data.targets.isEmpty { Text(tr("还没有订阅")).font(.subheadline) }
+                    ForEach(data.targets) { target in
+                      HStack {
+                        Button { content = target } label: {
+                          VStack(alignment: .leading, spacing: ParkGap.xs) {
+                            Text(target.label).font(.body.weight(.medium))
+                            Text(target.error.isEmpty ? tr(target.enabled ? "检查已开启" : "检查已暂停")
+                                 : tr("检查失败：{code}").replacingOccurrences(of: "{code}", with: target.error))
+                              .font(.footnote).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                          }.multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(ParkPressStyle())
+                        Menu(tr("管理")) {
+                          Button(tr("编辑订阅")) { editor = SubscriptionDraft(original: target) }
+                          Button(tr(target.enabled ? "暂停检查" : "恢复检查")) {
+                            run { try await session.setSubscriptionOption(target.id, check: !target.enabled) }
+                          }
+                          Button(tr(target.notify ? "关闭此订阅通知" : "开启此订阅通知")) {
+                            run { try await session.setSubscriptionOption(target.id, notify: !target.notify) }
+                          }
+                          Button(tr("移除订阅"), role: .destructive) { removing = target }
+                        }.frame(minWidth: 44, minHeight: 44).tint(.primary).disabled(operation != nil)
                       }
-                      Spacer()
-                      Menu(tr("管理")) {
-                        Button(tr("编辑订阅")) { editor = SubscriptionDraft(original: target) }
-                        Button(tr(target.enabled ? "暂停检查" : "恢复检查")) {
-                          run { try await session.setSubscriptionOption(target.id, check: !target.enabled) }
-                        }
-                        Button(tr(target.notify ? "关闭此订阅通知" : "开启此订阅通知")) {
-                          run { try await session.setSubscriptionOption(target.id, notify: !target.notify) }
-                        }
-                        Button(tr("移除订阅"), role: .destructive) { removing = target }
-                      }.disabled(operation != nil)
                     }
                   }
                 }
-              }
-            } else if status != nil {
-              Button(tr("重试")) { retry += 1 }
-            } else { ProgressView() }
-          }.id(displayedPage)
+                if showsTargets {
+                  Section(header: sectionTitle("订阅与通知设置")) {
+                    Picker(tr("自动检查订阅"), selection: Binding(get: { hours }, set: { setHours($0) })) {
+                      ForEach(Array(Set([0, 1, 3, 6, 12, 24, hours])).sorted(), id: \.self) { item in
+                        Text(item == 0 ? tr("关闭") : tr("每 {hours} 小时").replacingOccurrences(of: "{hours}", with: String(item))).tag(item)
+                      }
+                    }.pickerStyle(.menu).tint(.primary).accessibilityIdentifier("subscription-interval").disabled(operation != nil)
+                    #if os(iOS)
+                      if scheduler.schedulingFailed { Text(tr("系统未安排后台刷新，仍可手动检查订阅。")) }
+                      Toggle(tr("订阅系统通知"), isOn: Binding(get: { notifications }, set: { value in
+                        run {
+                          if value {
+                            let allowed = try await SubscriptionNotifications.shared.requestPermission()
+                            guard allowed else {
+                              status = "需要通知权限才能发送更新提醒"
+                              return
+                            }
+                          }
+                          try await session.setSubscriptionNotifications(value, preview: false)
+                          notifications = value
+                          if value { try await SubscriptionNotifications.shared.deliver(session) }
+                        }
+                      })).disabled(operation != nil)
+                      if notifications {
+                        Toggle(tr("通知中显示内容标题"), isOn: Binding(get: { preview }, set: { value in
+                          run {
+                            try await session.setSubscriptionNotifications(value, preview: true)
+                            preview = value
+                          }
+                        })).disabled(operation != nil)
+                      }
+                    #endif
+                    if operation != nil {
+                      Button(tr("取消")) { operation?.cancel() }
+                    } else {
+                      Button(tr("检查订阅更新")) {
+                        run {
+                          guard let library = InstalledSources.library else { throw SiteReadError.malformed }
+                          if try await !session.checkSubscriptions(library, force: true) {
+                            status = "部分订阅检查失败，请查看订阅状态"
+                          }
+                          #if os(iOS)
+                            try await SubscriptionNotifications.shared.deliver(session)
+                          #endif
+                        }
+                      }
+                    }
+                  }
+                }
+              } else if status != nil {
+                Button(tr("重试")) { retry += 1 }
+              } else { ProgressView() }
+            }.id(displayedPage)
+          }
         }
       }
-    }.task(id: retry) {
+    }
+    #if os(iOS)
+    .modifier(DiscoveryBarHidden(inside: content != nil || joined || destination != nil))
+    #endif
+    .task(id: retry) {
       do {
         let settings = try await session.privacySettings()
         hours = settings.subscriptionHours
@@ -513,40 +547,44 @@ private struct SubscriptionDraft: Identifiable {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(tr(original == nil ? "添加订阅" : "编辑订阅")).font(.headline)
-      Form {
-        if original == nil {
-          if let sites {
-            if sites.isEmpty { Text(tr("不支持此订阅维度")) }
-            else {
-              Picker(tr("订阅站点"), selection: Binding(get: { source }, set: { value in
-                source = value
-                dimension = sites.first { $0.key == value }?.dimensions.first?.key ?? ""
-              })) {
-                ForEach(sites, id: \.key) { site in Text(site.name).tag(site.key) }
-              }
-              if let site = sites.first(where: { $0.key == source }) {
-                Picker(tr("订阅维度"), selection: $dimension) {
-                  ForEach(site.dimensions, id: \.key) { item in Text(item.label).tag(item.key) }
-                }
-              }
-            }
-          } else if error != nil { Button(tr("重试")) { attempt += 1 } }
-          else { ProgressView() }
-        }
-        TextField(tr("订阅目标"), text: $input)
-        TextField(tr("备注名称（可选）"), text: $label)
-        if let error { Text(tr(error)) }
-      }
-      HStack {
-        Button(tr("取消")) { dismiss() }
-        Spacer()
+    ParkDiscoveryPage(title: tr(original == nil ? "添加订阅" : "编辑订阅"), backTitle: tr("取消"),
+                      back: { dismiss() }, sheet: true) {
+      if busy { ProgressView() }
+      else {
         Button(tr("保存"), action: save)
           .disabled(source.isEmpty || dimension.isEmpty || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
+    } content: {
+      Form {
+        if original == nil {
+          Section {
+            if let sites {
+              if sites.isEmpty { Text(tr("不支持此订阅维度")) }
+              else {
+                Picker(tr("订阅站点"), selection: Binding(get: { source }, set: { value in
+                  source = value
+                  dimension = sites.first { $0.key == value }?.dimensions.first?.key ?? ""
+                })) {
+                  ForEach(sites, id: \.key) { site in Text(site.name).tag(site.key) }
+                }
+                if let site = sites.first(where: { $0.key == source }) {
+                  Picker(tr("订阅维度"), selection: $dimension) {
+                    ForEach(site.dimensions, id: \.key) { item in Text(item.label).tag(item.key) }
+                  }
+                }
+              }
+            } else if error != nil { Button(tr("重试")) { attempt += 1 } }
+            else { ProgressView() }
+          }
+        }
+        Section(header: Text(tr("订阅目标"))) {
+          TextField(tr("订阅目标"), text: $input)
+          TextField(tr("备注名称（可选）"), text: $label)
+        }
+        if let error { Text(tr(error)) }
+      }
     }
-    .padding().disabled(busy).interactiveDismissDisabled(busy)
+    .disabled(busy).interactiveDismissDisabled(busy)
     .task(id: attempt) {
       guard original == nil else { return }
       error = nil

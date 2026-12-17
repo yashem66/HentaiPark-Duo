@@ -961,49 +961,7 @@ private struct HistoryItem: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var tint: Color {
-        switch work.media {
-        case "novel": return Color(parkRGB: scheme == .dark ? 0x60DCD8 : 0x007C79)
-        case "video": return Color(parkRGB: scheme == .dark ? 0xFFAC6B : 0xB64A13)
-        case "voice": return Color(parkRGB: scheme == .dark ? 0xE599FF : 0x9635B1)
-        default: return Color(parkRGB: scheme == .dark ? 0xA9A5FF : 0x514CBB)
-        }
-    }
-
-    private var symbol: String {
-        switch work.media {
-        case "comic": return "rectangle.on.rectangle"
-        case "novel": return "book"
-        case "video": return "play.rectangle"
-        default: return ParkAspect.placeholderSymbol(mediaType: work.media, category: work.contentDomain)
-        }
-    }
-
-    private var badge: some View {
-        Image(systemName: symbol)
-            .font(.title3.weight(.medium))
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .foregroundStyle(tint)
-            .frame(width: 44, height: 44)
-            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .accessibilityHidden(true)
-    }
-
-    private var position: String? {
-        guard let history = saved?.history else { return nil }
-        switch work.media {
-        case "voice", "video": return history.position.map(ParkAspect.formatSeconds)
-        case "novel" where history.pageCount > 1:
-            // The last UTF-16 boundary is also a valid position.
-            let fraction = Double(work.historyPage) / Double(history.pageCount - 1)
-            return min(1, max(0, fraction)).formatted(.percent.precision(.fractionLength(0)))
-        case "comic", "bundle":
-            guard history.pageCount > 0 else { return nil }
-            let page = min(history.pageCount - 1, max(0, work.historyPage)) + 1
-            return "\(page) / \(history.pageCount)"
-        default: return nil
-        }
-    }
+    private var media: HistoryMedia { HistoryMedia(work: work, saved: saved, scheme: scheme) }
 
     @ViewBuilder private var timestamp: some View {
         if let millis = work.historyMs {
@@ -1014,7 +972,7 @@ private struct HistoryItem: View {
 
     @ViewBuilder private var metadata: some View {
         let name = Text(site).fixedSize(horizontal: false, vertical: true)
-        if let position {
+        if let position = media.position {
             let progress = Text(position).monospacedDigit().fontWeight(.semibold)
             if #available(iOS 16, *), !grid, !typeSize.isAccessibilitySize {
                 ViewThatFits(in: .horizontal) {
@@ -1035,9 +993,9 @@ private struct HistoryItem: View {
                 Text(chapter).font(.subheadline)
             }
             metadata.font(.subheadline).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
-            if let saved, saved.fraction > 0, position != nil {
+            if let saved, saved.fraction > 0, media.position != nil {
                 ProgressView(value: Double(min(1, saved.fraction)))
-                    .progressViewStyle(.linear).tint(tint)
+                    .progressViewStyle(.linear).tint(media.tint)
                     .accessibilityHidden(true).padding(.top, ParkGap.xs)
             }
         }
@@ -1049,7 +1007,7 @@ private struct HistoryItem: View {
         if grid || typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: ParkGap.s) {
                 HStack {
-                    if let selection { ParkSelectionMark(selected: selection) } else { badge }
+                    if let selection { ParkSelectionMark(selected: selection) } else { media.badge }
                     Spacer(minLength: 0)
                     timestamp
                 }.frame(minHeight: 44)
@@ -1061,7 +1019,7 @@ private struct HistoryItem: View {
                         in: RoundedRectangle(cornerRadius: ParkRadii.medium, style: .continuous))
         } else {
             HStack(spacing: ParkGap.m) {
-                if let selection { ParkSelectionMark(selected: selection).frame(width: 44) } else { badge }
+                if let selection { ParkSelectionMark(selected: selection).frame(width: 44) } else { media.badge }
                 description
                 timestamp
             }
@@ -1070,3 +1028,171 @@ private struct HistoryItem: View {
     }
 }
 #endif
+
+private struct HistoryMedia {
+    let work: LibraryWork
+    let saved: WorkCardHistory?
+    let scheme: ColorScheme
+
+    var tint: Color {
+        switch work.media {
+        case "novel": return Color(parkRGB: scheme == .dark ? 0x60DCD8 : 0x007C79)
+        case "video": return Color(parkRGB: scheme == .dark ? 0xFFAC6B : 0xB64A13)
+        case "voice": return Color(parkRGB: scheme == .dark ? 0xE599FF : 0x9635B1)
+        default: return Color(parkRGB: scheme == .dark ? 0xA9A5FF : 0x514CBB)
+        }
+    }
+
+    var symbol: String {
+        switch work.media {
+        case "comic": return "rectangle.on.rectangle"
+        case "novel": return "book"
+        case "video": return "play.rectangle"
+        default: return ParkAspect.placeholderSymbol(mediaType: work.media, category: work.contentDomain)
+        }
+    }
+
+    var badge: some View {
+        Image(systemName: symbol)
+            .font(.title3.weight(.medium))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(tint)
+            .frame(width: 44, height: 44)
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    var position: String? {
+        guard let history = saved?.history else { return nil }
+        switch work.media {
+        case "voice", "video": return history.position.map(ParkAspect.formatSeconds)
+        case "novel" where history.pageCount > 1:
+            // The last UTF-16 boundary is also a valid position.
+            let fraction = Double(work.historyPage) / Double(history.pageCount - 1)
+            return min(1, max(0, fraction)).formatted(.percent.precision(.fractionLength(0)))
+        case "comic", "bundle":
+            guard history.pageCount > 0 else { return nil }
+            let page = min(history.pageCount - 1, max(0, work.historyPage)) + 1
+            return "\(page) / \(history.pageCount)"
+        default: return nil
+        }
+    }
+}
+
+/// The home shelf is a small window into the same history used by HistoryShelf.
+@MainActor struct ContinueReadingShelf: View {
+    let recent: [LibraryWork]
+    let session: ProgressSession
+    let interactionSources: Set<String>
+    let tr: (String) -> String
+    let all: () -> Void
+    let open: (LibraryWork, String) -> Void
+    let details: (LibraryWork) -> Void
+    @State private var positions: [LibraryWorkID: WorkCardHistory] = [:]
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.sizeCategory) private var textSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: ParkGap.xs) {
+            HStack {
+                Text(tr("继续看")).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: ParkGap.s)
+                Button(action: all) {
+                    HStack(spacing: ParkGap.xs) {
+                        Text(tr("查看全部")).font(.subheadline.weight(.medium))
+                        Image(systemName: "chevron.forward").font(.caption.bold()).accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(ParkPressStyle()).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                .accessibilityIdentifier("discover-history")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            ParkShelfScroll {
+                HStack(alignment: .top, spacing: ParkGap.m) {
+                    ForEach(recent, id: \.libraryID) { work in
+                        item(work)
+                            .modifier(HistoryRowMenu(enabled: true, work: work, session: session,
+                                offersInteractions: interactionSources.contains(work.source),
+                                tr: tr, detail: { details(work) }))
+                    }
+                }
+            }
+        }
+        .task(id: recent) {
+            var saved: [LibraryWorkID: WorkCardHistory] = [:]
+            for (source, rows) in Dictionary(grouping: recent, by: \.source) {
+                guard !Task.isCancelled else { return }
+                let values = try? await session.workCardStatuses(source: source, works: rows.map(\.workId), includeHistory: true)
+                for work in rows { saved[work.libraryID] = values?[work.workId]?.progress }
+            }
+            if !Task.isCancelled { positions = saved }
+        }
+    }
+
+    @ViewBuilder private func item(_ work: LibraryWork) -> some View {
+        if let chapter = work.historyChapter, work.contentDomain != "live",
+           ["comic", "novel", "video", "voice", "bundle"].contains(work.media) {
+            Button { open(work, chapter) } label: { card(work, symbol: "play.circle.fill") }
+                .buttonStyle(ParkPressStyle())
+                .accessibilityIdentifier("discover-resume:" + work.source + ":" + work.workId)
+        } else if work.downloaded, !work.invalidDownload, !work.chapters.isEmpty,
+                  ["comic", "video", "novel", "bundle"].contains(work.media) {
+            Menu {
+                ForEach(work.chapters, id: \.id) { chapter in
+                    Button(chapter.title) { open(work, chapter.id) }
+                }
+            } label: { card(work, symbol: "list.bullet") }
+        } else {
+            Button { details(work) } label: { card(work, symbol: "chevron.forward") }
+                .buttonStyle(ParkPressStyle())
+        }
+    }
+
+    private func card(_ work: LibraryWork, symbol: String) -> some View {
+        let saved = positions[work.libraryID]
+        let media = HistoryMedia(work: work, saved: saved, scheme: scheme)
+        let chapter = saved?.history.chapterTitle ?? work.chapters.first(where: { $0.id == work.historyChapter })?.title
+        return VStack(alignment: .leading, spacing: ParkGap.s) {
+            HStack(spacing: ParkGap.m) {
+                if !textSize.isAccessibilityCategory { media.badge }
+                VStack(alignment: .leading, spacing: ParkGap.xs) {
+                    Text(work.title).font(.headline).foregroundColor(.primary)
+                        .lineLimit(textSize.isAccessibilityCategory ? nil : 2)
+                    if let position = media.position {
+                        Text(position).font(.subheadline.monospacedDigit().weight(.semibold)).foregroundColor(media.tint)
+                    } else if let chapter, !chapter.isEmpty, chapter != work.title {
+                        Text(chapter).font(.subheadline).foregroundColor(ParkPalette.onSurfaceVariant(scheme)).lineLimit(2)
+                    }
+                }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: symbol).font(.title2).foregroundColor(media.tint)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityHidden(true)
+            }
+            .frame(maxHeight: textSize.isAccessibilityCategory ? nil : .infinity)
+            if let saved, saved.fraction > 0, media.position != nil {
+                ProgressView(value: Double(min(1, saved.fraction)))
+                    .progressViewStyle(.linear).tint(media.tint).accessibilityHidden(true)
+            }
+        }
+        .padding(ParkGap.m)
+        .background(ParkPalette.card(scheme), in: RoundedRectangle(cornerRadius: ParkRadii.medium, style: .continuous))
+        .contentShape(Rectangle())
+        .modifier(ContinueCardWidth())
+    }
+}
+
+private struct ContinueCardWidth: ViewModifier {
+    @Environment(\.sizeCategory) private var textSize
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 17, macOS 14, *) {
+            content.containerRelativeFrame(.horizontal) { width, _ in
+                if textSize.isAccessibilityCategory { return min(width * 0.93, 436) }
+                return width >= 800 ? (width - 2 * ParkGap.m) / 3 : min(308, width * 0.86)
+            }
+        } else {
+            content.frame(width: 266)
+        }
+    }
+}

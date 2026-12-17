@@ -86,7 +86,18 @@ enum InstalledSources {
   @State private var failed = false
   @State private var retry = 0
 
+  @State private var filter = ""
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
+
   var body: some View {
+    directory
+      #if os(iOS)
+      .modifier(DiscoveryBarHidden(inside: managing || chosen != nil))
+      #endif
+  }
+
+  @ViewBuilder private var directory: some View {
     if managing, let library = InstalledSources.library {
       SiteOrderView(session: session, library: library, locale: locale, tr: tr) {
         managing = false
@@ -98,43 +109,27 @@ enum InstalledSources {
         tr: tr, startInSearch: searchOnly
       ) { self.chosen = nil; searchOnly = false }.id(chosen.id)
     } else {
-      VStack(alignment: .leading) {
-        HStack {
-          Button(tr("返回"), action: close)
-          Text(tr("全部站点")).font(.headline)
-          Spacer()
-          Button(tr("站点管理")) { managing = true }
-        }.padding()
+      ParkDiscoveryPage(title: tr("全部站点"), backTitle: tr("返回"), back: close) {
+        Button { managing = true } label: {
+          Label(tr("站点管理"), systemImage: "slider.horizontal.3")
+        }.accessibilityIdentifier("directory-manage")
+      } content: {
         if failed {
-          Button(tr("站点加载失败，请重试")) { retry += 1 }.padding()
+          ParkEmptyState(icon: "exclamationmark.circle", title: tr("站点加载失败"),
+                         actionTitle: tr("重试"), action: { retry += 1 })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let sites {
-          if sites.isEmpty { Text(tr("暂无内容")).padding() }
-          List(displayOrder.ordered(sites)) { site in
-            Button {
-              searchOnly = false; chosen = site
-            } label: {
-              HStack(spacing: ParkGap.m) {
-                ParkSiteAvatar(name: site.name ?? site.key, brandColor: site.brandColor, size: 36)
-                VStack(alignment: .leading) {
-                  Text(site.name ?? site.key).font(.body.weight(.medium)).foregroundStyle(.primary)
-                  if site.unavailable == true { Text(tr("站点加载失败，请重试")).font(.caption) }
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
-              }.frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(ParkPressStyle()).contextMenu {
-              Button(tr("站点设置")) { options = site }
-              if site.search == true { Button(tr("搜索")) { searchOnly = true; chosen = site } }
-              Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !hidden.contains(site.key) }, set: { value in
-                Task {
-                  do { hidden = Set(try await session.setHomeSite(site.key, visible: value)) }
-                  catch { failed = true }
-                }
-              }))
-            }
-          }
+          #if os(iOS)
+          if #available(iOS 17, *) {
+            siteList(sites)
+              .modifier(ParkSiteFilter(filter: $filter, tr: tr))
+              .scrollDismissesKeyboard(.interactively)
+          } else { siteList(sites) }
+          #else
+          siteList(sites)
+          #endif
         } else {
-          ProgressView().frame(maxWidth: .infinity)
+          ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       }.onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { _ in
         retry += 1
@@ -153,6 +148,69 @@ enum InstalledSources {
       }
     }
   }
+
+  private func siteList(_ sites: [InstalledSite]) -> some View {
+    let word = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+    let matches = displayOrder.ordered(sites).filter { site in
+      word.isEmpty || (site.name ?? site.key).localizedStandardContains(word)
+    }
+    return List {
+      if matches.isEmpty {
+        ParkEmptyState(icon: word.isEmpty ? "globe" : "magnifyingglass",
+                       title: tr(word.isEmpty ? "暂无内容" : "没有匹配的记录"))
+          .listRowBackground(Color.clear)
+      }
+      ForEach(matches) { site in
+        let name = site.name ?? site.key
+        HStack(spacing: ParkGap.s) {
+          Button {
+            searchOnly = false
+            chosen = site
+          } label: {
+            HStack(spacing: ParkGap.m) {
+              if !typeSize.isAccessibilitySize {
+                ParkSiteAvatar(name: name, brandColor: site.brandColor, size: 40)
+              }
+              VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.body.weight(.medium))
+                if site.unavailable == true {
+                  Label(tr("站点加载失败，请重试"), systemImage: "exclamationmark.circle").font(.subheadline)
+                } else if let category = appleCategoryOptions.first(where: { $0.id == site.category }) {
+                  Text(tr(category.label)).font(.footnote).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                }
+              }
+              .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+              Spacer(minLength: 0)
+            }.frame(minHeight: 48).contentShape(Rectangle())
+          }
+          .buttonStyle(ParkPressStyle()).foregroundStyle(.primary)
+          .accessibilityIdentifier("directory-site:" + site.key)
+          .contextMenu { options(for: site) }
+          Menu { options(for: site) } label: {
+            Label(tr("更多"), systemImage: "ellipsis.circle")
+              .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+          }
+          .buttonStyle(.borderless).tint(ParkPalette.onSurfaceVariant(scheme))
+          .accessibilityLabel(tr("更多") + " · " + name)
+          .accessibilityIdentifier("directory-more:" + site.key)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func options(for site: InstalledSite) -> some View {
+    if site.search == true {
+      Button { searchOnly = true; chosen = site } label: { Label(tr("搜索"), systemImage: "magnifyingglass") }
+    }
+    Button { options = site } label: { Label(tr("站点设置"), systemImage: "gearshape") }
+    Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !hidden.contains(site.key) }, set: { value in
+      Task {
+        do { hidden = Set(try await session.setHomeSite(site.key, visible: value)) }
+        catch { failed = true }
+      }
+    }))
+  }
+
 }
 
 @MainActor struct ReferenceDirectory: View {

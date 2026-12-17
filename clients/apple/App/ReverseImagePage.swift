@@ -166,20 +166,30 @@ private struct ReverseCropView:View {
       if let keyword {
         AggregateSearchPage(session:session,locale:locale,incognito:incognito,tr:tr,back:{self.keyword=nil},initialKeyword:keyword)
       } else {
-        VStack(alignment:.leading) {
-          HStack {
-            Button(tr("返回"),action:back)
-            Text(tr("图片反搜")).font(.headline)
-            Spacer();Button(tr("反搜历史")){showHistory=true}
-          }.padding(.horizontal)
+        ParkDiscoveryPage(title: tr("图片反搜"), backTitle: tr("返回"), back: back) {
+          Button { showHistory = true } label: {
+            Label(tr("反搜历史"), systemImage: "clock.arrow.circlepath").labelStyle(.iconOnly)
+          }.accessibilityIdentifier("reverse-history")
+        } content: {
           List {
-            if let input {Image(decorative:input.image,scale:1).resizable().scaledToFit().frame(maxHeight:180).accessibilityLabel(tr("待反搜图片"))}
-            HStack {
-              Button(tr("选择图片")){choosing=true}.accessibilityIdentifier("reverse-pick")
-              Button(tr("粘贴图片")){paste()}.accessibilityIdentifier("reverse-paste")
-              if input != nil {Button(tr("裁剪图片")){cropping=true};Button(tr("移除图片")){replace(nil)}}
-            }.buttonStyle(.borderless).disabled(querying)
-            Section(header:Text(tr("选择服务（可多选）"))) {
+            Section {
+              if let input {
+                Image(decorative: input.image, scale: 1)
+                  .resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 220)
+                  .accessibilityLabel(tr("待反搜图片"))
+              }
+              LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: ParkGap.s)], spacing: ParkGap.s) {
+                imageAction("选择图片", "photo.on.rectangle") { choosing = true }.accessibilityIdentifier("reverse-pick")
+                imageAction("粘贴图片", "doc.on.clipboard", action: paste).accessibilityIdentifier("reverse-paste")
+                if input != nil {
+                  imageAction("裁剪图片", "crop") { cropping = true }
+                  imageAction("移除图片", "xmark.circle") { replace(nil) }
+                }
+              }.disabled(querying)
+            }
+            Section {
+              Text(tr("选择服务（可多选）")).font(.headline)
+                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
               if initializationFailed {Button(tr("重试")){attempt+=1}}
               else if engines.isEmpty {Text(tr("没有启用的反搜服务"))}
               ForEach(engines){ e in
@@ -188,9 +198,19 @@ private struct ReverseCropView:View {
                 })).disabled(querying)
               }
             }
-            Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片")).font(.caption)
-            Button(tr("开始反搜")) {targets=engines.map(\.key).filter(selected.contains)}
-              .disabled(input==nil || selected.isEmpty || querying).accessibilityIdentifier("reverse-start")
+            Section {
+              Label(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"), systemImage: "hand.raised")
+                .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+              Button { targets = engines.map(\.key).filter(selected.contains) } label: {
+                HStack(spacing: ParkGap.s) {
+                  Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                  Text(tr("开始反搜")).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.headline).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+              }
+              .buttonStyle(ParkPressStyle())
+              .disabled(input == nil || selected.isEmpty || querying).accessibilityIdentifier("reverse-start")
+            }
             if querying {ProgressView();Button(tr("取消")){clearInFlight();note="已取消"}}
             if let note {Text(tr(note))}
             if !rows.isEmpty || !failures.isEmpty {resultList}
@@ -198,6 +218,9 @@ private struct ReverseCropView:View {
         }
       }
     }
+    #if os(iOS)
+    .modifier(DiscoveryBarHidden(inside: keyword != nil))
+    #endif
     .task(id:attempt){
       do {let es=try await session.reverseEngines(library);try Task.checkCancellation();engines=es;selected.formIntersection(Set(es.map(\.key)));initializationFailed=false}
       catch{if !Task.isCancelled {initializationFailed=true}}
@@ -239,6 +262,20 @@ private struct ReverseCropView:View {
     .onChange(of:incognito){_ in clearInFlight()}
     .onDisappear{clearInFlight()}
   }
+  private func imageAction(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      VStack(spacing: ParkGap.s) {
+        Image(systemName: icon).font(.title3.weight(.medium)).accessibilityHidden(true)
+        Text(tr(title)).font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(ParkGap.s)
+      .frame(maxWidth: .infinity, minHeight: 78)
+      .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: ParkRadii.medium, style: .continuous))
+      .contentShape(Rectangle())
+    }.buttonStyle(ParkPressStyle())
+  }
+
   private func clearInFlight() {
     generation=UUID()
     query?.cancel()
@@ -346,21 +383,44 @@ private struct ReverseCropView:View {
     }.sheet(item:$picture){item in ReversePreview(address:item.url,tr:tr,close:{picture=nil})}
   }
   private var historyView:some View {
-    VStack {
-      HStack{Button(tr("返回")){showHistory=false};Text(tr("反搜历史")).font(.headline);Spacer()
-        Button(tr("清空反搜历史"),role:.destructive){erase=history.map(\.id)}.disabled(history.isEmpty)}
-      List{
-        if historyProblem {Button(tr("重试")) {Task{await readHistory()}}}
-        else if history.isEmpty {Text(tr("暂无反搜历史"))}
-        ForEach(history,id:\.id){entry in
-          HStack{Button(entry.time+" · "+entry.sources.joined(separator:"、")){Task{
-            do{let data=try await session.reverseHistoryPicture(entry.id);let p=try SearchInputPicture.from(data);replace(p);selected=Set(entry.sources).intersection(Set(engines.map(\.key)));showHistory=false}
-            catch{historyProblem=true}
-          }}
-          Spacer();Button(tr("删除"),role:.destructive){erase=[entry.id]}}.buttonStyle(.borderless)
+    ParkDiscoveryPage(title: tr("反搜历史"), backTitle: tr("返回"), back: { showHistory = false }, sheet: true) {
+      if !history.isEmpty {
+        Button(role: .destructive) { erase = history.map(\.id) } label: {
+          Label(tr("清空反搜历史"), systemImage: "trash").labelStyle(.iconOnly)
         }
       }
-    }.padding().task{await readHistory()}
+    } content: {
+      List {
+        if historyProblem { Button(tr("重试")) { Task { await readHistory() } } }
+        else if history.isEmpty {
+          ParkEmptyState(icon: "clock.arrow.circlepath", title: tr("暂无反搜历史"))
+            .listRowBackground(Color.clear)
+        }
+        ForEach(history, id: \.id) { entry in
+          HStack {
+            Button {
+              Task {
+                do {
+                  let data = try await session.reverseHistoryPicture(entry.id)
+                  let picture = try SearchInputPicture.from(data)
+                  replace(picture)
+                  selected = Set(entry.sources).intersection(Set(engines.map(\.key)))
+                  showHistory = false
+                } catch { historyProblem = true }
+              }
+            } label: {
+              VStack(alignment: .leading, spacing: ParkGap.xs) {
+                Text(entry.sources.joined(separator: "、")).font(.headline)
+                Text(entry.time).font(.subheadline).foregroundStyle(.secondary)
+              }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(ParkPressStyle())
+            Button(role: .destructive) { erase = [entry.id] } label: {
+              Label(tr("删除"), systemImage: "trash").labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            }.buttonStyle(.borderless)
+          }
+        }
+      }
+    }.task { await readHistory() }
     .alert(tr("删除"),isPresented:Binding(get:{!erase.isEmpty},set:{if !$0 {erase=[]}}),presenting:erase){ids in
       Button(tr("取消"),role:.cancel){}
       Button(tr("删除"),role:.destructive){Task{do{try await session.removeReverseHistory(ids);await readHistory()}catch{historyProblem=true}}}

@@ -40,6 +40,7 @@ struct ParkSearchField: View {
   let focus: FocusState<Bool>.Binding
   let tr: (String) -> String
   let prefix: String
+  @Environment(\.dynamicTypeSize) private var typeSize
   let disabled: Bool
   let submit: () -> Void
   @Environment(\.colorScheme) private var scheme
@@ -59,9 +60,14 @@ struct ParkSearchField: View {
   var body: some View {
     HStack(spacing: ParkGap.s) {
       HStack(spacing: ParkGap.s) {
-        Image(systemName: "magnifyingglass").foregroundColor(ParkPalette.onSurfaceVariant(scheme)).accessibilityHidden(true)
-        TextField(tr("搜索"), text: $query)
+        if !typeSize.isAccessibilitySize {
+          Image(systemName: "magnifyingglass")
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundColor(ParkPalette.onSurfaceVariant(scheme)).accessibilityHidden(true)
+        }
+        TextField(tr("搜索"), text: $query, prompt: Text(tr("搜索")).foregroundColor(ParkPalette.onSurfaceVariant(scheme)))
           .textFieldStyle(.plain)
+          .fixedSize(horizontal: false, vertical: true)
           .frame(minHeight: 44)
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
@@ -95,6 +101,199 @@ struct ParkSearchField: View {
     }
     .padding(.horizontal, ParkGap.l)
     .padding(.vertical, ParkGap.xs)
+  }
+}
+#endif
+
+#if os(iOS)
+@available(iOS 17.0, *)
+private struct SearchSiteLabel: View {
+  let site: InstalledSite
+  let tr: (String) -> String
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let name = site.name ?? site.key
+    HStack(spacing: ParkGap.m) {
+      if !typeSize.isAccessibilitySize {
+        ParkSiteAvatar(name: name, brandColor: site.brandColor, size: 40)
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        Text(name).font(.body.weight(.medium))
+        if let category = appleCategoryOptions.first(where: { $0.id == site.category }) {
+          Text(tr(category.label)).font(.footnote).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+        }
+      }.fixedSize(horizontal: false, vertical: true)
+    }.frame(minHeight: 44)
+  }
+}
+
+@available(iOS 17.0, *)
+private struct SearchSiteOptions: View {
+  let sites: [InstalledSite]
+  @Binding var excluded: Set<String>
+  let tr: (String) -> String
+  @State private var filter = ""
+  @State private var bulkChange = 0
+  @Environment(\.colorScheme) private var scheme
+  private var matches: [InstalledSite] {
+    let word = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !word.isEmpty else { return sites }
+    return sites.filter { ($0.name ?? $0.key).localizedStandardContains(word) }
+  }
+
+  private func row(_ site: InstalledSite) -> some View {
+    Toggle(isOn: Binding(get: { !excluded.contains(site.key) }, set: { enabled in
+      if enabled { excluded.remove(site.key) } else { excluded.insert(site.key) }
+    })) {
+      SearchSiteLabel(site: site, tr: tr)
+    }
+    .accessibilityLabel(site.name ?? site.key)
+  }
+
+  var body: some View {
+    options.modifier(ParkSiteFilter(filter: $filter, tr: tr))
+  }
+
+  private var options: some View {
+    let visible = matches
+    let enabled = sites.filter { !excluded.contains($0.key) }.count
+    let keys = Set(visible.map(\.key))
+    let allOn = keys.isDisjoint(with: excluded)
+    return List {
+      if visible.isEmpty {
+        ParkEmptyState(icon: "magnifyingglass", title: tr(sites.isEmpty ? "这个范围没有可搜索的站点" : "没有匹配的记录"),
+                       detail: sites.isEmpty ? nil : tr("调整搜索或筛选条件试试"))
+          .listRowBackground(Color.clear)
+      } else {
+        Section {
+          ForEach(visible) { site in row(site) }
+        } header: {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: ParkGap.s) {
+              summary(enabled)
+              Spacer(minLength: 0)
+              bulkButton(keys, allOn: allOn)
+            }
+            VStack(alignment: .leading) {
+              summary(enabled)
+              bulkButton(keys, allOn: allOn)
+            }
+          }
+          .textCase(nil)
+        }
+      }
+    }
+    .listStyle(.insetGrouped)
+    .autocorrectionDisabled()
+    .textInputAutocapitalization(.never)
+    .scrollDismissesKeyboard(.interactively)
+    .navigationBarTitleDisplayMode(.inline)
+    .parkFeedback(.selection, trigger: bulkChange)
+  }
+
+  private func summary(_ enabled: Int) -> some View {
+    Text(tr("{count} 个站点已启用").replacingOccurrences(of: "{count}", with: String(enabled)))
+      .font(.subheadline.weight(.semibold)).monospacedDigit()
+      .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+      .accessibilityIdentifier("aggregate-site-count")
+  }
+
+  private func bulkButton(_ keys: Set<String>, allOn: Bool) -> some View {
+    Button {
+      // A filtered operation must not change hidden sites or other categories.
+      if allOn { excluded.formUnion(keys) } else { excluded.subtract(keys) }
+      bulkChange += 1
+    } label: {
+      Text(tr(allOn ? "取消全选" : "全选") + " · " + String(keys.count))
+        .font(.subheadline.weight(.semibold)).monospacedDigit().frame(minHeight: 44)
+        .foregroundColor(ParkPalette.onSurface(scheme))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(ParkPressStyle())
+    .accessibilityIdentifier("aggregate-site-bulk")
+  }
+}
+
+@available(iOS 17.0, *)
+private struct SearchOverview: View {
+  let keyword: String
+  let rows: [SiteSearchSection]
+  let hidePreviews: Bool
+  let tr: (String) -> String
+  let jump: (String) -> Void
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  private var summary: some View {
+    let done = rows.filter { !$0.busy }.count
+    let failed = rows.filter { $0.error != nil }.count
+    return VStack(alignment: .leading, spacing: ParkGap.s) {
+      Text(keyword).font(.title.bold()).foregroundStyle(.primary)
+        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+      Text(tr("已完成 {done}/{total} 个站点")
+        .replacingOccurrences(of: "{done}", with: String(done))
+        .replacingOccurrences(of: "{total}", with: String(rows.count)))
+        .foregroundColor(ParkPalette.onSurfaceVariant(scheme)).monospacedDigit()
+      if done < rows.count {
+        ProgressView(value: Double(done), total: Double(rows.count))
+          .accessibilityHidden(true)
+      }
+      if failed > 0 {
+        Label(tr("{count} 个站点搜索失败").replacingOccurrences(of: "{count}", with: String(failed)),
+              systemImage: "exclamationmark.triangle")
+      }
+    }
+    .font(.subheadline)
+    .padding(.vertical, ParkGap.s)
+    .listRowBackground(Color.clear)
+    .listRowInsets(EdgeInsets(top: ParkGap.s, leading: 0, bottom: 0, trailing: 0))
+  }
+
+  private func entry(_ row: SiteSearchSection) -> some View {
+    let name = row.site.name ?? row.id
+    let count = hidePreviews ? row.items.filter { !$0.onlyPreviews }.count : row.items.count
+    return Button { jump(row.id) } label: {
+      HStack(spacing: ParkGap.m) {
+        if !typeSize.isAccessibilitySize {
+          ParkSiteAvatar(name: name, brandColor: row.site.brandColor, size: 40)
+        }
+        VStack(alignment: .leading, spacing: ParkGap.xs) {
+          Text(name).font(.headline).foregroundStyle(.primary)
+          Text(row.error != nil ? tr("加载失败") : tr("作品数：{count}").replacingOccurrences(of: "{count}", with: String(count)))
+            .font(.subheadline).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
+        if row.busy {
+          ProgressView().controlSize(.small)
+        } else {
+          Image(systemName: "arrow.turn.up.left")
+            .flipsForRightToLeftLayoutDirection(true)
+            .font(.body.weight(.semibold)).foregroundStyle(Color.accentColor)
+            .accessibilityHidden(true)
+        }
+      }
+      .multilineTextAlignment(.leading)
+      .frame(minHeight: 48).contentShape(Rectangle())
+    }
+    .buttonStyle(ParkPressStyle())
+    .accessibilityHint(tr("查看全部结果"))
+    .accessibilityIdentifier("aggregate-jump-" + row.id)
+  }
+
+  var body: some View {
+    List {
+      summary
+      Section {
+        ForEach(rows) { row in entry(row) }
+      } header: {
+        Text(tr("按站点")).textCase(nil).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+      }
+    }
+    .listStyle(.insetGrouped)
+    .scrollDismissesKeyboard(.interactively)
   }
 }
 #endif
@@ -163,6 +362,15 @@ struct ParkSearchField: View {
     guard !word.isEmpty else{return []}
     return [word,locale]+suggestionSites.map(\.key)
   }
+  @State private var confirmClear = false
+  @State private var siteSaveFailed = false
+  @State private var scopeFeedback = 0
+  #if os(iOS)
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @State private var scrollTarget: String?
+  @State private var sidebarHidden = false
+  #endif
   @State private var choosing = false
   @State private var excluded = Set<String>()
   @State private var saving = false
@@ -238,6 +446,161 @@ struct ParkSearchField: View {
     }
   }
 
+  private func chooseSites() {
+    queryFocused = false
+    excluded = scope?.excluded ?? []
+    siteSaveFailed = false
+    choosing = true
+  }
+
+  #if os(iOS)
+  @available(iOS 17.0, *)
+  private var scopeBar: some View {
+    let count = scope?.sites.filter { scope?.excluded.contains($0.key) == false }.count ?? 0
+    let summary = tr("{count} 个站点已启用").replacingOccurrences(of: "{count}", with: String(count))
+    return HStack(spacing: ParkGap.s) {
+      if let category, let item = appleCategoryOptions.first(where: { $0.id == category }) {
+        Text(tr(item.label)).font(.subheadline.weight(.semibold)).lineLimit(2)
+          .accessibilityIdentifier("aggregate-category")
+      } else if !availableDomains.isEmpty {
+        domainPicker
+          .font(.subheadline.weight(.medium))
+          .tint(.primary)
+          .controlSize(.large)
+          .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+          .frame(minHeight: 44)
+      }
+      Spacer(minLength: 0)
+      Button(action: chooseSites) {
+        HStack(spacing: 6) {
+          Image(systemName: "globe")
+          if !typeSize.isAccessibilitySize { Text(tr("站点")) }
+          if let scope {
+            Text("\(count)/\(scope.sites.count)").monospacedDigit()
+          }
+          Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+        }
+        .font(.subheadline.weight(.medium))
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .frame(minHeight: 44).contentShape(Rectangle())
+      }
+      .buttonStyle(ParkPressStyle())
+      .accessibilityLabel(tr("站点"))
+      .accessibilityValue(summary)
+      .accessibilityIdentifier("aggregate-sites")
+      .disabled(scope == nil)
+    }
+    .padding(.horizontal, ParkGap.l)
+  }
+
+  @available(iOS 17.0, *)
+  private var sourceMenu: some View {
+    Menu {
+      ForEach(rows) { row in
+        Button { jump(to: row.id) } label: {
+          Text(row.site.name ?? row.id)
+          if row.error != nil { Image(systemName: "exclamationmark.triangle") }
+        }
+        .accessibilityIdentifier("aggregate-menu-" + row.id)
+      }
+    } label: {
+      Label(tr("按站点"), systemImage: "list.bullet")
+    }
+    .accessibilityIdentifier("aggregate-source-menu")
+  }
+
+  @available(iOS 17.0, *)
+  private func jump(to site: String) {
+    queryFocused = false
+    sidebarHidden = false
+    scrollTarget = site
+  }
+
+  @available(iOS 17.0, *)
+  private var draftContext: some View {
+    HStack(spacing: ParkGap.s) {
+      Button {
+        queryFocused = false
+        query = term
+      } label: {
+        HStack(spacing: ParkGap.s) {
+          Image(systemName: "arrow.uturn.backward.circle")
+          Text(term).lineLimit(1).truncationMode(.middle)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+      }
+      .accessibilityLabel(tr("恢复") + " " + term)
+      .accessibilityIdentifier("aggregate-restore")
+      Spacer(minLength: 0)
+      if !incognito && !history.isEmpty {
+        Menu {
+          ForEach(history, id: \.self) { word in
+            Button(word) { query = word; submit() }
+          }
+          Button(tr("清空历史"), role: .destructive) { confirmClear = true }
+        } label: {
+          Label(tr("最近搜索"), systemImage: "clock.arrow.circlepath")
+            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityIdentifier("aggregate-recents")
+      }
+    }
+    .font(.subheadline)
+    .padding(.horizontal, ParkGap.l)
+  }
+  #endif
+
+  private var recentSearches: some View {
+    Section {
+      ForEach(history, id: \.self) { word in
+        HStack(spacing: ParkGap.s) {
+          Button {
+            query = word
+            submit()
+          } label: {
+            HStack(spacing: ParkGap.m) {
+              Image(systemName: "clock").foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .accessibilityHidden(true)
+              Text(word).multilineTextAlignment(.leading).foregroundColor(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(ParkPressStyle())
+          Button { editHistory(.remove(term: word)) } label: {
+            Image(systemName: "xmark").font(.footnote.weight(.semibold))
+              .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+              .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+              .frame(minWidth: 44, minHeight: 56)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(tr("删除 {value0}").replacingOccurrences(of: "{value0}", with: word))
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: ParkGap.l, bottom: 0, trailing: ParkGap.xs))
+      }
+    } header: {
+      HStack {
+        Text(tr("最近搜索")).font(.headline).foregroundColor(.primary)
+        Spacer(minLength: ParkGap.s)
+        Button { confirmClear = true } label: {
+          Text(tr("清空"))
+            .font(.subheadline.weight(.medium))
+            .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ParkPressStyle())
+        .accessibilityLabel(tr("清空历史"))
+        .accessibilityIdentifier("aggregate-clear-history")
+      }
+      .textCase(nil)
+    }
+  }
+
   @ViewBuilder private var legacyHeader: some View {
     HStack {
       Button(tr("返回")) {
@@ -253,7 +616,7 @@ struct ParkSearchField: View {
           Button(tr("清空")){query="";term="";group=nil;resetResults();initialConsumed=true;revision+=1}
             .accessibilityIdentifier("reference-clear-search")
         }
-        if category == nil { Button(tr("站点")) { excluded = scope?.excluded ?? []; choosing = true }.disabled(scope == nil) }
+        if category == nil { Button(tr("站点"), action: chooseSites).disabled(scope == nil) }
       }
     }.padding(.horizontal)
     if group == nil && !metadataOnly {
@@ -343,18 +706,7 @@ struct ParkSearchField: View {
           }
         }
         if group == nil && !incognito && !metadataOnly && query.isEmpty && !history.isEmpty {
-          Section(header: Text(tr("搜索历史"))) {
-            ForEach(history,id: \.self) { word in
-              HStack {
-                Button(word) { query = word; submit() }
-                Spacer()
-                Button(role: .destructive) { editHistory(.remove(term: word)) } label: {
-                  Image(systemName: "trash").accessibilityLabel(tr("删除") + " " + word)
-                }
-              }.buttonStyle(.borderless)
-            }
-            Button(tr("清空"),role: .destructive) { editHistory(.clear) }
-          }
+          if term.isEmpty || searchRequest == nil { recentSearches }
         }
         ForEach(rows.filter { group == nil || $0.id == group }) { row in
           Section(header: sourceHeader(row.site)) {
@@ -389,9 +741,15 @@ struct ParkSearchField: View {
               Button(tr("加载更多")) { Task { await results.batch?.more(site: row.id) } }
             } else if visible.isEmpty { Text(tr("暂无内容")) }
           }
+          .id(row.id)
         }
         if let scope, status == nil, rows.isEmpty {
-          if !term.isEmpty {
+          if searchRequest != nil && !scope.sites.contains(where: { !scope.excluded.contains($0.key) }) {
+            ParkEmptyState(icon: "globe", title: tr("这个范围没有可搜索的站点"),
+                           actionTitle: !scope.sites.isEmpty ? tr("参与搜索的站点") : nil,
+                           action: chooseSites)
+              .listRowBackground(Color.clear)
+          } else if !term.isEmpty {
             if results.receivedSnapshot {
               ParkEmptyState(icon: "magnifyingglass", title: tr("暂无内容"))
             } else {
@@ -410,8 +768,44 @@ struct ParkSearchField: View {
 
   #if os(iOS)
   @available(iOS 17.0, *)
+  private func scopeOverview(_ scope: SearchScope) -> some View {
+    let enabled = scope.sites.filter { !scope.excluded.contains($0.key) }
+    return List {
+      Section {
+        if enabled.isEmpty {
+          ParkEmptyState(icon: "globe", title: tr("这个范围没有可搜索的站点"))
+            .listRowBackground(Color.clear)
+        }
+        ForEach(enabled) { site in
+          SearchSiteLabel(site: site, tr: tr)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("aggregate-included:" + site.key)
+        }
+      } header: {
+        Text(tr("{count} 个站点已启用").replacingOccurrences(of: "{count}", with: enabled.count.formatted()))
+          .font(.subheadline.weight(.semibold)).textCase(nil)
+          .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+      }
+    }
+    .listStyle(.insetGrouped)
+    .navigationTitle(tr("参与搜索的站点"))
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if !scope.sites.isEmpty {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button(action: chooseSites) { Label(tr("编辑"), systemImage: "slider.horizontal.3") }
+            .accessibilityIdentifier("aggregate-manage-scope")
+        }
+      }
+    }
+  }
+
+  @available(iOS 17.0, *)
   private var splitSearch: some View {
-    NavigationSplitView(preferredCompactColumn: Binding(
+    NavigationSplitView(columnVisibility: Binding(
+      get: { sidebarHidden ? .detailOnly : .all },
+      set: { sidebarHidden = $0 == .detailOnly }
+    ), preferredCompactColumn: Binding(
       get: { destination != nil ? .detail : .sidebar },
       set: { if $0 == .sidebar { closeDetail() } }
     )) {
@@ -421,13 +815,23 @@ struct ParkSearchField: View {
                           disabled: scope == nil || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
             submit()
           }
-          if category == nil && !availableDomains.isEmpty {
-            domainPicker.controlSize(.regular).frame(minHeight: 44).padding(.horizontal)
+          scopeBar
+          if !term.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines) != term {
+            draftContext
           }
         }
         // Let the split view choose the list style as it moves between columns.
-        resultList
-          .scrollContentBackground(.hidden)
+        ScrollViewReader { proxy in
+          resultList
+            .scrollContentBackground(.hidden)
+            .onChange(of: scrollTarget) { _, site in
+              guard let site else { return }
+              scrollTarget = nil
+              withAnimation(reduceMotion ? nil : ParkMotion.settle) {
+                proxy.scrollTo(site, anchor: .top)
+              }
+            }
+        }
       }
       .background(Color(uiColor: .systemGroupedBackground))
       .scrollDismissesKeyboard(.interactively)
@@ -446,14 +850,8 @@ struct ParkSearchField: View {
           } label: { Label(tr("返回"), systemImage: "chevron.backward") }
             .accessibilityIdentifier("aggregate-back")
         }
-        if group == nil && category == nil {
-          ToolbarItem(placement: .topBarTrailing) {
-            Button { excluded = scope?.excluded ?? []; choosing = true } label: {
-              Label(tr("站点"), systemImage: "globe")
-            }
-            .disabled(scope == nil)
-            .accessibilityIdentifier("aggregate-sites")
-          }
+        if group == nil && rows.count > 1 {
+          ToolbarItem(placement: .topBarTrailing) { sourceMenu }
         }
         ToolbarItem(placement: .topBarTrailing) {
           Menu {
@@ -475,7 +873,11 @@ struct ParkSearchField: View {
       }
     } detail: {
       if destination != nil { detail }
-      else { ContentUnavailableView(tr("选择作品"), systemImage: "book.closed") }
+      else if group == nil && rows.count > 1 {
+        SearchOverview(keyword: term, rows: rows, hidePreviews: hidePreviews, tr: tr, jump: jump)
+      } else if group == nil, term.isEmpty, let scope {
+        scopeOverview(scope)
+      } else { ContentUnavailableView(tr("选择作品"), systemImage: "book.closed") }
     }
     .navigationSplitViewStyle(.balanced)
   }
@@ -524,6 +926,7 @@ struct ParkSearchField: View {
         if Task.isCancelled || key != suggestionKey{return}
       }
     }.onChange(of:incognito){_ in
+      confirmClear = false
       historyEpoch=UUID();history=[];historyError=false;initialConsumed=true
       queryFocused=false;suggestions=[:];closeDetail()
       choices=[];choicesFor=[]
@@ -578,6 +981,13 @@ struct ParkSearchField: View {
       let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope,revealBlocked:revealBlocked && !metadataOnly,translatedKeywords:translatedWords)
       results.start(batch)
     }
+    .parkFeedback(.selection, trigger: scopeFeedback)
+    .alert(tr("清空历史记录？"), isPresented: $confirmClear) {
+      Button(tr("取消"), role: .cancel) {}
+      Button(tr("清空"), role: .destructive) { editHistory(.clear) }
+    } message: {
+      Text(tr("搜索历史"))
+    }
     .alert(tr("内容已屏蔽"),isPresented:$confirmReveal){
       Button(tr("取消"),role:.cancel){};Button(tr("继续")){setReveal(true)}
     }
@@ -585,6 +995,10 @@ struct ParkSearchField: View {
       sitePicker
         .disabled(saving)
         .interactiveDismissDisabled(saving)
+        .alert(tr("保存失败，请重试"), isPresented: $siteSaveFailed) {
+          Button(tr("取消"), role: .cancel) {}
+          Button(tr("重试"), action: applySites)
+        }
         .opacity(obscured ? 0 : 1).accessibilityHidden(obscured).allowsHitTesting(!obscured)
     }
     .sheet(isPresented:$translatePrompt){
@@ -596,7 +1010,6 @@ struct ParkSearchField: View {
 
   private var siteOptions: some View {
     List {
-      if let status { Text(tr(status)) }
       ForEach(scope?.sites ?? []) { site in
         Toggle(site.name ?? site.key, isOn: Binding(get: { !excluded.contains(site.key) }, set: { include in
           if include { excluded.remove(site.key) } else { excluded.insert(site.key) }
@@ -605,17 +1018,35 @@ struct ParkSearchField: View {
     }
   }
 
+  @ViewBuilder private var siteList: some View {
+    #if os(iOS)
+    if #available(iOS 17.0, *) {
+      SearchSiteOptions(sites: scope?.sites ?? [], excluded: $excluded, tr: tr)
+    } else { siteOptions }
+    #else
+    siteOptions
+    #endif
+  }
+
   @ViewBuilder private var sitePicker: some View {
     if #available(iOS 16.0, macOS 13.0, *) {
       NavigationStack {
-        siteOptions
+        siteList
           .navigationTitle(tr("站点"))
           .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-              Button(tr("取消")) { choosing = false }
+              Button { choosing = false } label: {
+                Label(tr("取消"), systemImage: "xmark").foregroundStyle(.primary)
+              }
             }
             ToolbarItem(placement: .confirmationAction) {
-              Button(tr("应用"), action: applySites)
+              if saving { ProgressView() }
+              else {
+                Button(action: applySites) {
+                  Label(tr("应用"), systemImage: "checkmark")
+                }
+                .accessibilityIdentifier("aggregate-apply")
+              }
             }
           }
       }
@@ -646,8 +1077,9 @@ struct ParkSearchField: View {
         choosing = false
         group = nil
         resetResults()
+        scopeFeedback += 1
         revision += 1
-      } catch { status = "保存失败，请重试" }
+      } catch { siteSaveFailed = true }
     }
   }
 

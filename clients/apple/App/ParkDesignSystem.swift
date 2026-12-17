@@ -187,7 +187,7 @@ struct ParkPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
-            .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.72 : 1)
+            .opacity(!enabled ? 0.64 : configuration.isPressed ? 0.72 : 1)
             .animation(reduceMotion ? nil : configuration.isPressed ? .easeOut(duration: 0.09) : ParkMotion.settle,
                        value: configuration.isPressed)
     }
@@ -767,6 +767,137 @@ enum ParkAspect {
     }
 }
 
+private struct DiscoveryPushKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var parkDiscoveryPush: Bool {
+        get { self[DiscoveryPushKey.self] }
+        set { self[DiscoveryPushKey.self] = newValue }
+    }
+}
+
+#if os(iOS)
+@available(iOS 17, *)
+struct ParkSiteFilter: ViewModifier {
+    @Binding var filter: String
+    let tr: (String) -> String
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var scheme
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 17.1, *), contrast != .increased {
+            content
+                .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: tr("搜索站点"))
+                .searchPresentationToolbarBehavior(.avoidHidingContent)
+        } else {
+            // A system search drawer can hide the sheet buttons on 17.0. The explicit field
+            // also keeps a solid surface and a full-contrast prompt with Increase Contrast.
+            content.safeAreaInset(edge: .top) {
+                HStack(spacing: ParkGap.s) {
+                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    TextField(tr("搜索站点"), text: $filter, prompt: Text(tr("搜索站点")).foregroundColor(.primary))
+                        .textFieldStyle(.plain).frame(minHeight: 44).submitLabel(.done)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .accessibilityIdentifier("park-site-filter")
+                    if !filter.isEmpty {
+                        Button { filter = "" } label: {
+                            Label(tr("清空"), systemImage: "xmark.circle.fill")
+                                .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                        }.tint(.primary)
+                    }
+                }
+                .padding(.horizontal, ParkGap.m)
+                .background(ParkPalette.card(scheme), in: RoundedRectangle(cornerRadius: ParkRadii.medium, style: .continuous))
+                .padding(.horizontal).padding(.vertical, ParkGap.xs)
+                .background(Color(uiColor: .systemGroupedBackground))
+            }
+        }
+    }
+}
+
+struct DiscoveryBarHidden: ViewModifier {
+    let inside: Bool
+    @Environment(\.parkDiscoveryPush) private var pushed
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 17, *), pushed {
+            content.toolbar(inside ? .hidden : .automatic, for: .navigationBar)
+        } else { content }
+    }
+}
+#endif
+
+/// A discovery push already has a navigation stack. Settings sheets and older hosts supply their own back action.
+struct ParkDiscoveryPage<Actions: View, Content: View>: View {
+    let title: String
+    let backTitle: String
+    let back: () -> Void
+    var sheet = false
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let content: () -> Content
+    @Environment(\.parkDiscoveryPush) private var pushed
+
+    @ViewBuilder var body: some View {
+        #if os(iOS)
+        if #available(iOS 16, *), sheet {
+            NavigationStack {
+                content()
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button(backTitle, action: back) }
+                        ToolbarItem(placement: .confirmationAction) { actions() }
+                    }
+            }
+        } else if #available(iOS 17, *), pushed {
+            content()
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { actions() }
+                }
+        } else { standalone }
+        #else
+        standalone
+        #endif
+    }
+
+    private var standalone: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: ParkGap.s) {
+                Button(action: back) {
+                    if sheet { Text(backTitle).frame(minHeight: 44) }
+                    else {
+                        Label(backTitle, systemImage: "chevron.backward")
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                }
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                actions()
+            }
+            .padding(.horizontal, ParkGap.m)
+            content()
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// Align to real cards so the nearest work stays visible when the window changes width.
+struct ParkShelfScroll<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    @ViewBuilder var body: some View {
+        if #available(iOS 17, macOS 14, *) {
+            ScrollView(.horizontal, showsIndicators: false) { content().scrollTargetLayout() }
+                .scrollTargetBehavior(.viewAligned)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false, content: content)
+        }
+    }
+}
+
 @MainActor struct ParkFilterPill: View {
     let label: String
     let selected: Bool
@@ -786,7 +917,7 @@ enum ParkAspect {
                     .font(.subheadline.weight(selected ? .semibold : .regular))
                     .multilineTextAlignment(.center)
             }
-            .foregroundColor(selected ? .accentColor : ParkPalette.onSurface(scheme))
+            .foregroundColor(ParkPalette.onSurface(scheme))
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .frame(minHeight: 34)
