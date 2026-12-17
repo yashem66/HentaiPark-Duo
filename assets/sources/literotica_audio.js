@@ -34,6 +34,8 @@
     ...[['editor', '编辑推荐'], ['winner', '获奖作品'], ['popular', '热门']].map(([key, label]) =>
       ({key, label, default: 'all', values: [{value: 'all', label: '不限'}, {value: 'yes', label: '是'}]})),
   ];
+  // 只在同一插件实例中向紧接着的播放交接一次，重试、换作品或过期都重新请求。
+  let pendingMedia;
   Park.register({
     i18n: {
       'zh-Hant': {...words['zh-Hant'], '英语原创音声与有声故事，支持排行和搜索': '英語原創音聲與有聲故事，支援排行和搜尋', '评分最高': '評分最高', '播放最多': '播放最多'},
@@ -44,7 +46,7 @@
       ru: {...words.ru, '英语原创音声与有声故事，支持排行和搜索': 'Оригинальные английские аудио и рассказы с рейтингами и поиском', '评分最高': 'По рейтингу', '播放最多': 'По прослушиваниям'},
       ar: {...words.ar, '英语原创音声与有声故事，支持排行和搜索': 'صوتيات وقصص إنجليزية أصلية مع ترتيب وبحث', '评分最高': 'الأعلى تقييمًا', '播放最多': 'الأكثر تشغيلًا'},
     },
-    key: 'literotica_audio', name: 'Literotica Audio', version: '0.0.3', minAppVersion: '0.13.6',
+    key: 'literotica_audio', name: 'Literotica Audio', version: '0.0.4', minAppVersion: '0.13.6',
     type: 'voice', category: 'asmr', color: '#AE3942',
     description: '英语原创音声与有声故事，支持排行和搜索',
     homepage: HOME + '/c/audio-sex-stories', domains: ['literotica.com'],
@@ -191,14 +193,21 @@
       return {id, title, author, audio: this.safeAudio(audio), description: doc.querySelector('meta[name="description"]')?.getAttribute('content') || ''};
     },
     async detail(id) {
+      pendingMedia = undefined;
       const work = await this.work(id);
+      if (work.audio.url.length <= 8192) pendingMedia = {id: work.id, time: Date.now(), audio: work.audio};
       return {id: work.id, title: work.title, cover: '', url: HOME + '/s/' + work.id,
         description: work.description, mediaKind: 'voice', language: 'en', voiceMediaForm: 'audioOnly',
         ...(work.author ? {authors: [work.author]} : {})};
     },
     async videos(id) {
-      const work = await this.work(id);
-      return [{...work.audio, label: '原画', preferred: true, headers: {Referer: HOME + '/'}}];
+      id = this.validId(id);
+      const pending = pendingMedia;
+      pendingMedia = undefined;
+      const age = Date.now() - pending?.time;
+      const recent = pending?.id === id && age >= 0 && age < 30000 ? pending : null;
+      const audio = recent ? recent.audio : (await this.work(id)).audio;
+      return [{...audio, label: '原画', preferred: true, headers: {Referer: HOME + '/'}}];
     },
   });
 })();

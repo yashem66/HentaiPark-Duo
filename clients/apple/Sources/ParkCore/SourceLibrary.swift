@@ -74,7 +74,7 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
     let index = try String(
       contentsOf: resources.appendingPathComponent("index.json"), encoding: .utf8)
     let service: SourceService
-    if let browser = AppleSourceBrowser(proxy: proxy) {
+    if let browser = AppleSourceBrowser(proxy: proxy, diagnostics: directory) {
       service = try SourceService.newWithBrowser(
         support: directory.path, cacheDirectory: cache.path, polyfills: script, proxy: proxy,
         systemRoots: [], browser: browser)
@@ -551,6 +551,12 @@ extension ProgressSession {
   }
 
   public func videoChoices(_ library: SourceLibrary, key: ChapterKey) async throws -> VideoLines {
+    try await measured(key.source, .videoLines) {
+      try await performVideoChoices(library, key: key)
+    }
+  }
+
+  private func performVideoChoices(_ library: SourceLibrary, key: ChapterKey) async throws -> VideoLines {
     let root = directory
     return try await run { _, request in
       do {
@@ -958,10 +964,7 @@ extension ProgressSession {
     confirmation: ManualRead?
   ) async throws -> String {
     let root = directory
-    let stage: AppleReadStage = confirmation == nil ? .read : .retry
-    await AppleRuntimeDiagnostics.shared.record(root, stage: stage, outcome: .started)
-    do {
-      let raw: String = try await run { _, request in
+    let execute: @Sendable (ProgressStore, Request) throws -> String = { _, request in
       if let confirmation { return try confirmation.readAgain(request: request) }
       let service = try library.service(directory: root, request: request)
       let response = try service.browse(
@@ -969,12 +972,12 @@ extension ProgressSession {
       if let content = response.content { return content }
       if let page = response.confirmation { throw SiteReadError.confirmation(page) }
       throw SiteReadError.malformed
-      }
-      await AppleRuntimeDiagnostics.shared.record(root, stage: stage, outcome: .success)
-      return raw
-    } catch {
-      await AppleRuntimeDiagnostics.shared.record(root, stage: stage, outcome: AppleReadOutcome(error:error))
-      throw error
+    }
+    switch method {
+    case .feed, .search, .searchLink, .metadataSearch, .detail:
+      return try await run(execute)
+    default:
+      return try await measured(site, .source, retry: confirmation != nil) { try await run(execute) }
     }
   }
 
@@ -1066,6 +1069,21 @@ extension ProgressSession {
   }
 
   func readSitePage(
+    _ library: SourceLibrary, site: InstalledSite, keyword: String, page: Int, cursor: String?,
+    feedKey: String? = nil, values: [String: PluginOptionValue]? = nil, filterSearch: Bool = false, link: URL? = nil, referenceDomain: String? = nil,
+    common: [String: [String: PluginOptionValue]] = [:], confirmation: ManualRead? = nil, revealBlocked: Bool, strictCursor:Bool=false
+  ) async throws -> SiteWorkPage {
+    let next = page > 1 || cursor != nil
+    let search = !keyword.isEmpty || filterSearch || link != nil
+    let action: AppleReadAction = search ? (next ? .searchNext : .search) : (next ? .feedNext : .feed)
+    return try await measured(site.key, action, retry: confirmation != nil) {
+      try await performReadSitePage(library, site: site, keyword: keyword, page: page, cursor: cursor,
+        feedKey: feedKey, values: values, filterSearch: filterSearch, link: link, referenceDomain: referenceDomain,
+        common: common, confirmation: confirmation, revealBlocked: revealBlocked, strictCursor: strictCursor)
+    }
+  }
+
+  private func performReadSitePage(
     _ library: SourceLibrary, site: InstalledSite, keyword: String, page: Int, cursor: String?,
     feedKey: String? = nil, values: [String: PluginOptionValue]? = nil, filterSearch: Bool = false, link: URL? = nil, referenceDomain: String? = nil,
     common: [String: [String: PluginOptionValue]] = [:], confirmation: ManualRead? = nil, revealBlocked: Bool, strictCursor:Bool=false
@@ -1187,6 +1205,15 @@ extension ProgressSession {
   }
 
   public func siteDetail(
+    _ library: SourceLibrary, site: String, id: String, preview: SiteWork? = nil,
+    confirmation: ManualRead? = nil
+  ) async throws -> SiteWork {
+    try await measured(site, .detail, retry: confirmation != nil) {
+      try await performSiteDetail(library, site: site, id: id, preview: preview, confirmation: confirmation)
+    }
+  }
+
+  private func performSiteDetail(
     _ library: SourceLibrary, site: String, id: String, preview: SiteWork? = nil,
     confirmation: ManualRead? = nil
   ) async throws -> SiteWork {

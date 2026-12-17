@@ -11,6 +11,8 @@ const filters = defaultSort => [
   {key: 'max', label: '最长时长（分钟）', type: 'number', default: 0},
   {key: 'tracks', label: '搜索曲目名称', type: 'switch', default: false},
 ];
+// 只在同一插件实例中向紧接着的播放交接一次，重试、换作品或过期都重新请求。
+let pendingMedia;
 Park.register({
   i18n: {
     'zh-Hant': {'日语同人音声与视频，外挂字幕暂不可用': '日語同人音聲與影片，外掛字幕暫無法使用', '分级':'分級', '全年龄':'全年齡', '发布时间':'發佈時間', '近一年':'近一年', '最短时长（分钟）':'最短時長（分鐘）', '最长时长（分钟）':'最長時長（分鐘）', '搜索曲目名称':'搜尋曲目名稱'},
@@ -21,7 +23,7 @@ Park.register({
     ru: {'日语同人音声与视频，外挂字幕暂不可用': 'Японские аудио и видео; внешние субтитры недоступны', '分级':'Возрастной рейтинг', '全年龄':'Для всех возрастов', '发布时间':'Дата публикации', '近一年':'За год', '最短时长（分钟）':'Минимальная длительность (мин)', '最长时长（分钟）':'Максимальная длительность (мин)', '搜索曲目名称':'Искать названия дорожек'},
     ar: {'日语同人音声与视频，外挂字幕暂不可用': 'أعمال صوتية وفيديو يابانية؛ الترجمات الخارجية غير متاحة حاليًا', '分级':'التصنيف العمري', '全年龄':'جميع الأعمار', '发布时间':'تاريخ النشر', '近一年':'العام الماضي', '最短时长（分钟）':'الحد الأدنى للمدة (دقائق)', '最长时长（分钟）':'الحد الأقصى للمدة (دقائق)', '搜索曲目名称':'البحث في أسماء المقاطع'},
   },
-  key: 'jasmr', name: 'JASMR', version: '0.0.3', minAppVersion: '0.13.6',
+  key: 'jasmr', name: 'JASMR', version: '0.0.4', minAppVersion: '0.13.6',
   type: 'voice', category: 'asmr', color: '#675B83',
   description: '日语同人音声与视频，外挂字幕暂不可用',
   homepage: 'https://www.jasmr.net', domains: ['jasmr.net'],
@@ -114,8 +116,12 @@ Park.register({
     return value;
   },
   async detail(id, preview) {
+    pendingMedia = undefined;
     const value = await this.work(id);
     const item = this.item(value);
+    const source = this.publicUrl(value.source);
+    if (source && source.length <= 8192 && value.earlyAccessLocked !== true)
+      pendingMedia = {id: item.id, time: Date.now(), source};
     const circle = value.circle && typeof value.circle === 'object' ? value.circle : {};
     const knownLanguage = preview?.id === item.id ? {language: preview.language, voiceLanguageStatus: preview.voiceLanguageStatus} : {};
     return {...knownLanguage, ...item, url: this.BASE + '/watch/' + item.id,
@@ -123,7 +129,12 @@ Park.register({
       description: typeof value.description === 'string' ? value.description : ''};
   },
   async videos(id) {
-    const value = await this.work(id);
+    id = this.validId(id);
+    const pending = pendingMedia;
+    pendingMedia = undefined;
+    const age = Date.now() - pending?.time;
+    const recent = pending?.id === id && age >= 0 && age < 30000 ? pending : null;
+    const value = recent || await this.work(id);
     if (value.earlyAccessLocked === true) throw Park.error('LOGIN_REQUIRED', '需要登录');
     const url = this.publicUrl(value.source);
     if (!url) throw Park.error('UNSUPPORTED', '此影片暂无可用播放地址');

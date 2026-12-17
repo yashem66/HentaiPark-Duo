@@ -1,4 +1,7 @@
 /* Jable.TV page data; remote player scripts are never executed. */
+(() => {
+// 只在同一插件实例中向紧接着的播放交接一次，重试、换作品或过期都重新请求。
+let pendingMedia;
 Park.register({
   i18n: {
     "zh-Hant": {"JAV 视频，支持热门、搜索与 HLS 播放": "JAV 影片，支援熱門、搜尋與 HLS 播放"},
@@ -9,7 +12,7 @@ Park.register({
     "ru": {"JAV 视频，支持热门、搜索与 HLS 播放": "JAV: популярное, поиск и воспроизведение HLS"},
     "ar": {"JAV 视频，支持热门、搜索与 HLS 播放": "فيديوهات JAV مع قوائم شائعة وبحث وتشغيل HLS"},
   },
-  key: 'jable', name: 'JableTV', version: '0.0.10', minAppVersion: '0.13.6', type: 'video', category: 'jav',
+  key: 'jable', name: 'JableTV', version: '0.0.11', minAppVersion: '0.13.6', type: 'video', category: 'jav',
   color: '#14B8A6', description: 'JAV 视频，支持热门、搜索与 HLS 播放',
   homepage: 'https://jable.tv', domains: ['jable.tv'], language: 'zh-Hant',
   network: {mode: 'browser', origin: 'https://jable.tv', vpnHint: true},
@@ -140,8 +143,9 @@ Park.register({
     return this.listing('/search/' + encodeURIComponent(keyword) + '/', req);
   },
   async detail(id) {
+    pendingMedia = undefined;
     id = this.validId(id);
-    const {doc} = await this.getPage('/videos/' + id + '/');
+    const {doc, html} = await this.getPage('/videos/' + id + '/');
     const title = Park.html.text(doc.querySelector('.video-info h4'));
     if (!title) throw Park.error('NOT_FOUND', '影片不存在');
     const image = doc.querySelector('meta[property="og:image"]');
@@ -154,25 +158,35 @@ Park.register({
     }
     const identity = this.identity(id, tags.map(tag => tag.name).join(' '));
     const related = this.cards(doc).filter(i => i.id !== id);
+    const address = this.hlsAddress(html);
+    if (address && address.length <= 8192) pendingMedia = {id, time: Date.now(), address};
     return {id, title, cover: image ? image.getAttribute('content') : '', coverAspect: 16/9, ...identity,
       variants: identity.workCode ? related.filter(item => item.workCode === identity.workCode) : [],
       url: this.BASE + '/videos/' + id + '/', description: Park.html.text(doc.querySelector('.video-info .desc')),
       authors: tags.filter(t => t.filters.category.startsWith('/models/')).map(t => t.name),
       tags: tags.length ? [{namespace: 'tag', label: '标签', tags}] : [], related};
   },
+  hlsAddress(html) {
+    const match = /\bhlsUrl\s*=\s*['"](https:\/\/[^'"\s]+)['"]/.exec(html);
+    return match?.[1];
+  },
   async videos(id) {
     id = this.validId(id);
-    const {html} = await this.getPage('/videos/' + id + '/');
-    const match = /\bhlsUrl\s*=\s*['"](https:\/\/[^'"\s]+)['"]/.exec(html);
+    const pending = pendingMedia;
+    pendingMedia = undefined;
+    const age = Date.now() - pending?.time;
+    const recent = pending?.id === id && age >= 0 && age < 30000 ? pending : null;
+    const address = recent ? recent.address : this.hlsAddress((await this.getPage('/videos/' + id + '/')).html);
     // 清单 CDN 会更换主机，按会话授权，只校验公网 HTTPS 与 HLS 路径。
-    const media = match && ((value, base) => { try { const u = new URL(String(value).trim(), base); return Park.url.parse(u.href, base, [u.hostname]); } catch (_) { return null; } })(match[1], this.BASE);
+    const media = address && ((value, base) => { try { const u = new URL(String(value).trim(), base); return Park.url.parse(u.href, base, [u.hostname]); } catch (_) { return null; } })(address, this.BASE);
     if (!media || !/\.m3u8$/i.test(media.pathname)) {
       throw Park.error('UNSUPPORTED', '此影片没有可用的 HLS 清晰度');
     }
-    return [{url: match[1], quality: Number(this.config.quality) || 1080, label: '原画', format: 'hls', preferred: true,
+    return [{url: address, quality: Number(this.config.quality) || 1080, label: '原画', format: 'hls', preferred: true,
       headers: {Referer: this.BASE + '/videos/' + id + '/', Origin: this.BASE}}];
   },
 });
 
 // 更新订阅维度由本站插件声明，保留原有浏览入口。
 Park.enableUpdateSubscriptions(Park.__pending, {"dimensions":[{"key":"search","label":"搜索关键词","hint":"输入作品、作者或话题关键词"},{"key":"filter","label":"标签或作者筛选","hint":"从详情页标签菜单添加"},{"key":"code","label":"完整番号","hint":"请输入完整番号，例如 ABP-123"}]});
+})();

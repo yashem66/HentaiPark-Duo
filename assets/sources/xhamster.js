@@ -1,6 +1,9 @@
 /* xHamster 的页面数据同时覆盖桌面和移动端；播放器地址只做静态解码。 */
 const xhamsterVideoId = '(?:[A-Za-z0-9][A-Za-z0-9_%.-]*-[A-Za-z0-9]{1,32}|xh[A-Za-z0-9]{5,8}|[0-9]{6,10})';
 const xhamsterIdPattern = new RegExp('^' + xhamsterVideoId + '$');
+(() => {
+// 只在同一插件实例中向紧接着的播放交接一次，重试、换作品或过期都重新请求。
+let pendingMedia;
 Park.register({
   i18n: {
     'zh-Hant': {'综合成人视频，支持推荐、搜索和多清晰度播放': '綜合成人影片，支援推薦、搜尋和多畫質播放'},
@@ -11,7 +14,7 @@ Park.register({
     ru: {'综合成人视频，支持推荐、搜索和多清晰度播放': 'Видео для взрослых с рекомендациями, поиском и выбором качества'},
     ar: {'综合成人视频，支持推荐、搜索和多清晰度播放': 'فيديوهات للبالغين مع توصيات وبحث وخيارات جودة متعددة'},
   },
-  key: 'xhamster', name: 'xHamster', version: '0.0.4', minAppVersion: '0.13.6',
+  key: 'xhamster', name: 'xHamster', version: '0.0.5', minAppVersion: '0.13.6',
   type: 'video', category: 'adult', language: 'en', color: '#F15B2A',
   homepage: 'https://xhamster.com', description: '综合成人视频，支持推荐、搜索和多清晰度播放',
   domains: ['xhamster.com'], network: {mode: 'auto', vpnHint: true},
@@ -132,6 +135,7 @@ Park.register({
     return id ? {type: 'work', id} : null;
   },
   async detail(value) {
+    pendingMedia = undefined;
     const id = this.validId(value), url = this.BASE + '/videos/' + id, {data} = await this.page(url);
     const video = data.videoModel || {}, info = data.xplayerSettings?.videoInfo || {};
     const canonicalId = this.itemId(info.url || video.pageURL);
@@ -148,6 +152,9 @@ Park.register({
     const author = typeof video.author?.name === 'string' ? video.author.name.trim() : '';
     const relatedRows = data.relatedVideosComponent?.videoTabInitialData?.videoListProps?.videoThumbProps;
     const related = Array.isArray(relatedRows) ? this.items(relatedRows).filter(item => item.id !== id) : [];
+    const sources = data.xplayerSettings?.sources;
+    if (info.url && sources && JSON.stringify(sources).length <= 65536)
+      pendingMedia = {id, time: Date.now(), sources, url: info.url};
     return {id, title, cover: this.publicUrl(info.thumbUrl || video.thumbURL), coverAspect: 16 / 9, url,
       duration: this.duration(info.duration || video.duration), views: Number.isFinite(info.views) ? info.views : undefined,
       authors: author ? [author] : [], uploader: author,
@@ -211,10 +218,15 @@ Park.register({
     return !url.hash && /\.(?:m3u8|mp4)$/i.test(url.pathname) ? url.href : '';
   },
   async videos(value) {
-    const id = this.validId(value), referer = this.BASE + '/videos/' + id, {data} = await this.page(referer);
-    const infoId = this.itemId(data.xplayerSettings?.videoInfo?.url);
+    const id = this.validId(value), referer = this.BASE + '/videos/' + id;
+    const pending = pendingMedia;
+    pendingMedia = undefined;
+    const age = Date.now() - pending?.time;
+    const recent = pending?.id === id && age >= 0 && age < 30000 ? pending : null;
+    const settings = recent ? null : (await this.page(referer)).data.xplayerSettings;
+    const infoId = this.itemId(recent ? recent.url : settings?.videoInfo?.url);
     if (!infoId || infoId.split('-').pop() !== id.split('-').pop()) throw Park.error('PARSE', '媒体数据无效');
-    const sources = data.xplayerSettings?.sources, result = [], seen = new Set();
+    const sources = recent ? recent.sources : settings?.sources, result = [], seen = new Set();
     const add = (raw, quality, format, preferred = false) => {
       const url = this.mediaUrl(raw);
       if (!url || seen.has(url) || (format === 'hls') !== /\.m3u8$/i.test(new URL(url).pathname)) return;
@@ -248,3 +260,4 @@ Park.register({
 Park.enableUpdateSubscriptions(Park.__pending, {dimensions: [
   {key: 'search', label: '搜索关键词', hint: '输入作品、作者或话题关键词'},
 ]});
+})();
