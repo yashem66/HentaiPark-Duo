@@ -370,6 +370,11 @@ private struct SearchOverview: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   @State private var scrollTarget: String?
   @State private var sidebarHidden = false
+  @Environment(\.horizontalSizeClass) private var horizontalSize
+  @Environment(\.parkUsesVerticalBar) private var verticalBar
+  private var backInDetail: Bool { horizontalSize == .regular && verticalBar }
+  #else
+  private let backInDetail = false
   #endif
   @State private var choosing = false
   @State private var excluded = Set<String>()
@@ -398,19 +403,20 @@ private struct SearchOverview: View {
       switch destination {
       case .direct(let hit):
         SiteDetails(session: session, library: library, site: hit.site, workId: hit.work, preview: nil,
-                    locale: locale, incognito: incognito, tr: tr, searchRequest: searchRequest, close: closeDetail)
+                    locale: locale, incognito: incognito, tr: tr, searchRequest: searchRequest, showDetailBack: backInDetail, close: closeDetail)
           .id(hit.id)
       case .suggestion(let site, let word):
         SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito, tr: tr,
                       startingTag: DetailSearchTag(name: word), close: closeDetail)
           .id([site.key, word])
+          .parkBackHost()
       case .work(let site, let item):
         if metadataOnly {
           ReferenceDetailPage(session: session, library: library, site: site, id: item.id, locale: locale,
                               incognito: incognito, domain: domain, tr: tr, back: closeDetail)
         } else {
           SiteDetails(session: session, library: library, site: site, workId: item.id, preview: item,
-                      locale: locale, incognito: incognito, tr: tr, searchRequest: searchRequest, close: closeDetail)
+                      locale: locale, incognito: incognito, tr: tr, searchRequest: searchRequest, showDetailBack: backInDetail, close: closeDetail)
             .id([site.key, item.id])
         }
       }
@@ -603,7 +609,7 @@ private struct SearchOverview: View {
 
   @ViewBuilder private var legacyHeader: some View {
     HStack {
-      Button(tr("返回")) {
+      ParkBackButton(tr("返回")) {
         if group != nil { group = nil } else { closeDetail(); back() }
       }
       if let group, let row = rows.first(where: { $0.id == group }) {
@@ -800,6 +806,13 @@ private struct SearchOverview: View {
     }
   }
 
+  private var backButton: some View {
+    Button {
+      if group != nil { group = nil } else { closeDetail(); back() }
+    } label: { Label(tr("返回"), systemImage: "chevron.backward") }
+      .accessibilityIdentifier("aggregate-back")
+  }
+
   @available(iOS 17.0, *)
   private var splitSearch: some View {
     NavigationSplitView(columnVisibility: Binding(
@@ -844,11 +857,8 @@ private struct SearchOverview: View {
           Button(tr("完成")) { queryFocused = false }
             .accessibilityIdentifier("aggregate-dismiss-keyboard")
         }
-        ToolbarItem(placement: .topBarLeading) {
-          Button {
-            if group != nil { group = nil } else { closeDetail(); back() }
-          } label: { Label(tr("返回"), systemImage: "chevron.backward") }
-            .accessibilityIdentifier("aggregate-back")
+        if !backInDetail {
+          ToolbarItem(placement: .cancellationAction) { backButton }
         }
         if group == nil && rows.count > 1 {
           ToolbarItem(placement: .topBarTrailing) { sourceMenu }
@@ -872,12 +882,20 @@ private struct SearchOverview: View {
         }
       }
     } detail: {
-      if destination != nil { detail }
-      else if group == nil && rows.count > 1 {
-        SearchOverview(keyword: term, rows: rows, hidePreviews: hidePreviews, tr: tr, jump: jump)
-      } else if group == nil, term.isEmpty, let scope {
-        scopeOverview(scope)
-      } else { ContentUnavailableView(tr("选择作品"), systemImage: "book.closed") }
+      Group {
+        if destination != nil { detail }
+        else if group == nil && rows.count > 1 {
+          SearchOverview(keyword: term, rows: rows, hidePreviews: hidePreviews, tr: tr, jump: jump)
+        } else if group == nil, term.isEmpty, let scope {
+          scopeOverview(scope)
+        } else { ContentUnavailableView(tr("选择作品"), systemImage: "book.closed") }
+      }
+      // Only the detail column can contribute to a vertical bar.
+      .toolbar {
+        if backInDetail && destination == nil {
+          ToolbarItem(placement: .cancellationAction) { backButton }
+        }
+      }
     }
     .navigationSplitViewStyle(.balanced)
   }

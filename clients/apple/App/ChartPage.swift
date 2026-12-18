@@ -156,7 +156,7 @@ import SwiftUI
     Group {
       if let original {
         VStack {
-          Button(tr("返回")) { self.original = nil }
+          ParkBackButton(tr("返回")) { self.original = nil }
           IsolatedSitePage(policy: .confirmation(original), originalSite: incognito ? nil : chart.site.key,
                            ready: $originalReady, failed: $originalFailed)
           if originalFailed { Text(tr("站点加载失败，请重试")) }
@@ -633,8 +633,7 @@ import SwiftUI
         SiteDetails(session: session, library: library, site: site, workId: work,
                     preview: works.first { $0.id == work }, locale: locale, incognito: incognito, tr: tr, close: closeDetail)
       } else {
-        List {
-          Button(tr("返回"), action: detail != nil || selectedID != nil ? closeDetail : back)
+        ParkBackList(title: tr("返回"), back: detail != nil || selectedID != nil ? closeDetail : back) {
           if let detail {
             Text(detail.title).font(.headline)
             ReferenceCodeActions(session:session,code:detail.code,domain:chart.category,locale:locale,incognito:incognito,tr:tr)

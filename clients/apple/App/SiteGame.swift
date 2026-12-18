@@ -20,7 +20,7 @@ import SwiftUI
 
   var body: some View {
     VStack {
-      Button(tr("返回"), action: back)
+      ParkBackButton(tr("返回"), action: back)
       if let problem {
         Text(tr(problem))
         if problem == "游戏加载失败" { Button(tr("重试"), action: reload) }

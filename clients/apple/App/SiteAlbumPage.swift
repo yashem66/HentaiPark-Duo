@@ -42,7 +42,7 @@ import SwiftUI
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Button(tr("返回"), action: close).keyboardShortcut(.cancelAction)
+                ParkBackButton(tr("返回"), action: close).keyboardShortcut(.cancelAction)
                 Text((site.name ?? site.key) + " · " + tr("相册")).font(.headline)
                 Spacer()
                 Button(tr("刷新")) { fetch(reset: true) }.keyboardShortcut("r", modifiers: .command)
@@ -128,6 +128,7 @@ import SwiftUI
         .sheet(item: $selected) { entry in
             AlbumDestination(session: session, library: library, site: site, entry: entry, locale: locale,
                              incognito: incognito, tr: tr, close: { selected = nil })
+                .parkBackPresentation()
         }
     }
     private func save(_ action: @escaping () async throws -> Void) {
@@ -184,7 +185,7 @@ import SwiftUI
                 SiteDetails(session: session, library: library, site: site, workId: entry.id, preview: nil,
                             locale: locale, incognito: incognito, tr: tr, openedDetail: post, close: close)
             } else if failed {
-                Button(tr("返回"), action: close); Button(tr("重试")) { attempt += 1 }
+                ParkBackButton(tr("返回"), action: close); Button(tr("重试")) { attempt += 1 }
             } else { ProgressView() }
         }.task(id: attempt) {
             guard entry.presentation == "post" else { return }

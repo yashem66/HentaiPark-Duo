@@ -566,7 +566,7 @@ private extension LibraryDestination {
 
     var usesDiscoveryBar: Bool {
         switch self {
-        case .rankings, .subscriptions, .reverseImage, .sites, .homeWork: return true
+        case .rankings, .subscriptions, .reverseImage, .sites, .site, .homeWork: return true
         default: return false
         }
     }
@@ -669,7 +669,9 @@ private extension LibraryDestination {
                     historyReader = work.source=="tavern-session" ? .tavernHistory(work.workId) : .chapter(ChapterKey(source:work.source,workId:work.workId,chapterId:chapter))
                 })
                 #if os(iOS)
-                .fullScreenCover(isPresented:historyReaderPresented){detail(showBack:true,history:true)}
+                .fullScreenCover(isPresented: historyReaderPresented) {
+                    detail(showBack: true, history: true).parkBackPresentation()
+                }
                 #else
                 .sheet(isPresented:historyReaderPresented){detail(showBack:true,history:true)}
                 #endif
@@ -771,7 +773,7 @@ private extension LibraryDestination {
                         detail(showBack: true, index: index)
                             .environment(\.parkDiscoveryPush, true)
                             .toolbar(.hidden, for: .tabBar)
-                            .toolbar(destinations[index]?.usesDiscoveryBar == true ? .automatic : .hidden, for: .navigationBar)
+                            .parkBackHost(when: destinations[index]?.usesDiscoveryBar != true)
                     }
             }
         } else {
@@ -803,7 +805,7 @@ private extension LibraryDestination {
                         }
                 } else if !reading, destinations[index] != nil {
                     detail(showBack: true, index: index)
-                        .toolbar(.hidden, for: .navigationBar)
+                        .parkBackHost()
                 } else if (index == 1 && shelf.selecting) || (index == 2 && downloadSelection.selecting) {
                     selectionSummary(index)
                 } else {
@@ -819,6 +821,7 @@ private extension LibraryDestination {
             .overlay {
                 if reading {
                     detail(showBack: true, index: index)
+                        .parkBackPresentation()
                         .toolbar(.hidden, for: .tabBar)
                 }
             }
@@ -1380,7 +1383,7 @@ private extension LibraryDestination {
             SiteOrderView(session: session, library: library, locale: access.locale, tr: access.tr, back: back)
         } else if case .site(let site)? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
             SourceResults(session: session, library: library, site: site, locale: access.locale,
-                incognito: access.privacy?.incognito == true, tr: access.tr, close: back).id(site.id)
+                incognito: access.privacy?.incognito == true, tr: access.tr, pushed: index == 0, close: back).id(site.id)
         } else if case .tavernHistory(let sessionID)? = route.wrappedValue,let session=model.session{
             TavernSessionsPage(session:session,incognito:access.privacy?.incognito==true,tr:access.tr,close:back,initialSessionID:sessionID).id(sessionID)
         } else if case .work(let onlineWork)? = route.wrappedValue, let session = model.session {
@@ -1395,7 +1398,7 @@ private extension LibraryDestination {
                     tr: access.tr, back: back).id(key)
             } else if !offline && online==nil {
                 VStack {
-                    if showBack { Button(access.tr("返回"), action: back) }
+                    if showBack { ParkBackButton(access.tr("返回"), action: back) }
                     Text(access.tr("站点加载失败，请重试"))
                 }
             } else if work.media == "novel" {
@@ -1415,7 +1418,7 @@ private extension LibraryDestination {
             }
         } else {
             VStack {
-                if route.wrappedValue != nil && showBack { Button(access.tr("返回"), action: back) }
+                if route.wrappedValue != nil && showBack { ParkBackButton(access.tr("返回"), action: back) }
                 Text(access.tr("选择作品")).foregroundColor(.secondary)
             }
         }
@@ -1563,6 +1566,7 @@ private enum PrivateComicMode {
 }
 
 @MainActor private struct ComicChapterReader: View {
+    @Environment(\.parkSideBack) private var sideBack
     let incognito:Bool
     let tr:(String)->String
     let session: ProgressSession
@@ -1711,13 +1715,10 @@ private enum PrivateComicMode {
         HStack(spacing: 12) {
             HStack(spacing: 0) {
                 if showBack {
-                    Button(action: back) {
-                        Label(tr("返回"), systemImage: "chevron.backward")
-                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }.accessibilityIdentifier("reader-back")
+                    ParkBackButton(tr("返回"), id: "reader-back", action: back)
                 }
                 Text(work.title).font(.headline).lineLimit(1).padding(.trailing, 16)
-                    .padding(.leading, showBack ? 0 : 16)
+                    .padding(.leading, showBack && !sideBack ? 0 : 16)
             }.frame(minHeight: 46).readerControlSurface()
             Spacer(minLength: 0)
             HStack(spacing: 0) {
@@ -2954,6 +2955,7 @@ private struct HomeWorkWidth: ViewModifier {
         .sheet(item: $selected) { work in
             SiteDetails(session: session, library: library, site: site, workId: work.id, preview: work.preview, locale: locale,
                         incognito: incognito, tr: tr, close: { selected = nil })
+                .parkBackPresentation()
             #if os(macOS)
             .frame(minWidth: 440, minHeight: 360)
             #endif

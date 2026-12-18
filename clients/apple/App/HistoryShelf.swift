@@ -271,7 +271,7 @@ import SwiftUI
     var body: some View {
         VStack {
             HStack {
-                Button(tr("返回")) { dismiss() }
+                ParkBackButton(tr("返回")) { dismiss() }
                 Text(site.name ?? site.key).font(.headline)
                 Spacer()
                 Button { request() } label: { Label(tr("刷新"), systemImage: "arrow.clockwise") }
@@ -301,6 +301,7 @@ import SwiftUI
                 } else if items.isEmpty { Text(tr("暂无内容")) }
             }
         }
+        .parkBackPresentation()
         .onChange(of: folder) { _ in
             clearPage()
             request()
@@ -308,6 +309,7 @@ import SwiftUI
         .sheet(item: $selected) { work in
             SiteDetails(session: session, library: library, site: site, workId: work.id, preview: work,
                         locale: locale, incognito: incognito, tr: tr, close: { selected = nil })
+                .parkBackPresentation()
         }
         .sheet(isPresented: $login) {
             SiteSettingsPage(session: session, library: library, site: site, locale: locale,
@@ -589,7 +591,10 @@ enum HistoryVisible {
                     }
                     .background {
                         NavigationLink(isActive: Binding(get: { target != nil }, set: { if !$0 { target = nil } })) {
-                            if let target { detail(target).navigationBarHidden(true) }
+                            if let target {
+                                if #available(iOS 27.1, *) { detail(target).parkBackHost() }
+                                else { detail(target).navigationBarHidden(true) }
+                            }
                         } label: { EmptyView() }
                         .hidden()
                     }

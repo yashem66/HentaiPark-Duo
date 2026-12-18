@@ -38,7 +38,7 @@ import SwiftUI
   var body: some View {
     VStack(alignment: .leading) {
       HStack {
-        Button(tr("返回")) {
+        ParkBackButton(tr("返回"), id: "site-settings-back") {
           if signingIn { signingIn = false; values = [:] }
           else if editing != nil { editing = nil; draft = "" }
           else { dismiss() }
@@ -59,6 +59,7 @@ import SwiftUI
     #if os(macOS)
     .frame(minWidth: 420, idealWidth: 520, minHeight: 320, idealHeight: 420)
     #endif
+    .parkBackPresentation()
     .opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
     .task(id: attempt) {
       do {

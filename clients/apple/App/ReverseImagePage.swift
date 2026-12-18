@@ -258,7 +258,7 @@ private struct ReverseCropView:View {
       .frame(minWidth: 520, minHeight: 480)
       #endif
     }
-    .sheet(item:$detail){item in matchView(item.row)}
+    .sheet(item:$detail){item in matchView(item.row).parkBackPresentation()}
     .onChange(of:incognito){_ in clearInFlight()}
     .onDisappear{clearInFlight()}
   }
@@ -364,8 +364,7 @@ private struct ReverseCropView:View {
     }
   }
   private func matchView(_ row:AppleReverseResult)->some View {
-    List {
-      Button(tr("返回")){detail=nil}
+    ParkBackList(title: tr("返回"), back: { detail = nil }) {
       Text(row.title).font(.headline)
       if let d=row.description {Text(d)}
       if row.uncertain==true {Text(tr("服务标记为低可信候选，请核对"))}
@@ -380,7 +379,7 @@ private struct ReverseCropView:View {
       }
       if let word=row.keyword,!word.isEmpty {Button(tr("搜索资源")){detail=nil;keyword=word}}
       ForEach(Array(row.images.enumerated()),id:\.offset) {_,image in Button(image.label ?? tr("查看图片")){picture = .init(url:image.url)}}
-    }.sheet(item:$picture){item in ReversePreview(address:item.url,tr:tr,close:{picture=nil})}
+    }.sheet(item:$picture){item in ReversePreview(address:item.url,tr:tr,close:{picture=nil}).parkBackPresentation()}
   }
   private var historyView:some View {
     ParkDiscoveryPage(title: tr("反搜历史"), backTitle: tr("返回"), back: { showHistory = false }, sheet: true) {
@@ -444,7 +443,7 @@ private struct ReversePreview:View {
   @State private var attempt=0
   var body:some View {
     VStack {
-      Button(tr("返回"),action:close)
+      ParkBackButton(tr("返回"),action:close)
       if let image {
         GeometryReader { proxy in
           let size=proxy.size

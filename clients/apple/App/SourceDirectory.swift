@@ -235,7 +235,7 @@ enum InstalledSources {
                     tr: tr, referenceDomain: domain) { self.source = nil }
     } else {
       VStack(alignment: .leading) {
-        HStack { Button(tr("返回"), action: back); Text(tr("搜索作品资料")).font(.headline) }
+        HStack { ParkBackButton(tr("返回"), action: back); Text(tr("搜索作品资料")).font(.headline) }
         HStack {
           TextField(tr(domain == "jav" ? "搜索番号、作品名或演员" : "搜索作品名、标签或作者"), text: $input).onSubmit(submit)
             .accessibilityIdentifier("reference-keyword")
@@ -269,8 +269,7 @@ enum InstalledSources {
   @State private var attempt = 0
 
   var body: some View {
-    List {
-      Button(tr("返回"), action: back)
+    ParkBackList(title: tr("返回"), back: back) {
       if let reference {
         Text(reference.title).font(.headline)
         ReferenceCodeActions(session:session,code:reference.code,domain:domain,locale:locale,incognito:incognito,tr:tr)
@@ -315,6 +314,7 @@ enum InstalledSources {
       Button(tr("跨站查找版本")){searching=true}.accessibilityIdentifier("reference-find-code")
         .sheet(isPresented:$searching){
           AggregateSearchPage(session:session,locale:locale,incognito:incognito,tr:tr,back:{searching=false},initialKeyword:code,category:domain,metadataOnly:false)
+            .parkBackPresentation()
         }
     }
   }
@@ -533,7 +533,7 @@ enum InstalledSources {
   var body: some View {
     VStack(alignment: .leading) {
       HStack {
-        Button(tr("返回"), action: back)
+        ParkBackButton(tr("返回"), action: back)
         Text(tr("站点管理")).font(.headline)
         Spacer()
         Button(tr("恢复站点默认顺序")) { confirm = true }.disabled(measuring)
@@ -624,6 +624,7 @@ enum InstalledSources {
     }
     .sheet(isPresented: $categories) {
       CategoryOrderView(session: session, tr: tr) { categories = false }
+        .parkBackPresentation()
     }
     .task {
       await update {}
@@ -768,7 +769,7 @@ enum InstalledSources {
   var body: some View {
     VStack(alignment: .leading) {
       HStack {
-        Button(tr("返回"), action: close)
+        ParkBackButton(tr("返回"), id: "category-order-back", action: close)
         Text(tr("分类顺序")).font(.headline)
         Spacer()
         Button(tr("恢复默认顺序")) { confirm = true }
@@ -844,6 +845,7 @@ enum SourceResultsMerge {
   var startingLink: URL? = nil
   var referenceDomain: String? = nil
   var startInSearch = false
+  var pushed = false
   let close: () -> Void
   @FocusState private var inputFocused: Bool
   @State private var filterSearch = false
@@ -911,10 +913,7 @@ enum SourceResultsMerge {
     let album = site.album && catalog != nil && startingLink == nil && !awaitingSearch && (searching || feed != nil)
     let shorts = site.category == "shortvideo" && site.nativeVideo && catalog != nil && !awaitingSearch
     return HStack(spacing: 0) {
-      Button(action: close) {
-        Label(tr("返回"), systemImage: "chevron.backward").labelStyle(.iconOnly)
-          .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-      }
+      if !pushed { ParkBackButton(tr("返回"), id: "site-back", action: close) }
       Text(site.name ?? site.key).font(.headline).lineLimit(2)
         .frame(maxWidth: .infinity, alignment: .leading)
       TranslationControls(page: translationPage, tr: tr)
@@ -940,6 +939,7 @@ enum SourceResultsMerge {
       }
     }
     .buttonStyle(.borderless).tint(.primary).padding(.horizontal, ParkGap.s)
+    .padding(.leading, pushed ? ParkGap.s : 0)
   }
 
   @ViewBuilder private var siteSearchField: some View {
@@ -1106,6 +1106,7 @@ enum SourceResultsMerge {
         #endif
       }
     }
+    .parkBackHost(when: pushed, customBack: selected != nil || randomTarget != nil)
     .onChange(of:scope){_ in voiceForm="all";voiceLanguage="all"}
     .task(id: attempt) { [attempt] in
       if delivered == attempt { return }
@@ -1263,6 +1264,7 @@ enum SourceResultsMerge {
       if let albumScope {
         SiteAlbumPage(session: session, library: library, site: site, scope: albumScope, locale: locale,
                       incognito: incognito, tr: tr, close: { self.albumScope = nil })
+          .parkBackPresentation()
       }
     }
   }
@@ -1337,7 +1339,7 @@ enum SourceResultsMerge {
           locale: locale, incognito: incognito, tr: tr, close: back)
       } else {
         VStack {
-          Button(tr("返回"), action: back)
+          ParkBackButton(tr("返回"), action: back)
           Text(title).font(.headline)
           if failed { Button(tr("站点加载失败，请重试")) { retry += 1 } } else { ProgressView() }
         }
@@ -1464,6 +1466,7 @@ private enum DetailDestination: Hashable, Identifiable {
   var openedDetail: SiteWork? = nil
   var openedEvent: String? = nil
   var searchRequest: SearchDetailRequest? = nil
+  var showDetailBack = false
   let close: () -> Void
   @State private var detail: SiteWork?
   @State private var work: LibraryWork?
@@ -1511,10 +1514,13 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var imageAttempt = 0
   @StateObject private var prompt = SitePrompt()
   var body: some View {
-    content.onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { event in
-      guard let ids = event.object as? Set<LibraryWorkID>, !ids.isEmpty else { return }
-      if work.map({ ids.contains($0.libraryID) }) ?? true { favoriteRevision += 1 }
-    }
+    let inside = selectedBlock != nil || browsingVoice || browsingGameResources || playingGame || chapter != nil
+    content
+      .parkBackHost(when: searchRequest != nil, customBack: inside)
+      .onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { event in
+        guard let ids = event.object as? Set<LibraryWorkID>, !ids.isEmpty else { return }
+        if work.map({ ids.contains($0.libraryID) }) ?? true { favoriteRevision += 1 }
+      }
   }
 
   @ViewBuilder private var content: some View {
@@ -1601,6 +1607,12 @@ private enum DetailDestination: Hashable, Identifiable {
         .navigationTitle(tr("作品详情"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+          if showDetailBack {
+            ToolbarItem(placement: .cancellationAction) {
+              Button(action: close) { Label(tr("返回"), systemImage: "chevron.backward") }
+                .accessibilityIdentifier("aggregate-back")
+            }
+          }
           ToolbarItem(placement: .topBarTrailing) {
             TranslationControls(page: translationPage, tr: tr)
           }
@@ -1747,10 +1759,7 @@ private enum DetailDestination: Hashable, Identifiable {
     VStack(alignment: .leading) {
       if searchRequest == nil {
         HStack {
-          Button(action: close) {
-            Label(tr("返回"), systemImage: "chevron.backward").labelStyle(.iconOnly)
-              .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-          }
+          ParkBackButton(tr("返回"), id: "detail-back", action: close)
           Text(tr("作品详情")).font(.headline)
           Spacer()
           TranslationControls(page: translationPage, tr: tr)
@@ -1934,18 +1943,22 @@ private enum DetailDestination: Hashable, Identifiable {
       case .existing(let source, let id, let title):
         AnyView(StoredSiteDetails(session: session, source: source, workId: id, title: title, locale: locale,
           incognito: incognito, tr: tr, back: { destination = nil }))
+          .parkBackPresentation()
       case .category(let folders):
         FavoriteFolderSelection(folders: folders, saving: saving, failed: saveFailed, tr: tr,
           cancel: { destination = nil }, save: { changeFavorite(to: true, checkSimilar: false, categories: $0) })
       case .author(let link, let label):
         AnyView(ContentLinkDestination(session: session, library: library, site: site, address: link, locale: locale,
           incognito: incognito, tr: tr, authorLabel: label, close: { destination = nil }))
+          .parkBackPresentation()
       case .search(let tag):
         AnyView(SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
           tr: tr, startingTag: tag, close: { destination = nil }))
+          .parkBackPresentation()
       case .editions(let code):
         AnyView(AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
           back: { destination = nil }, initialKeyword: code, category: site.category))
+          .parkBackPresentation()
         #if os(macOS)
         .frame(minWidth: 420, idealWidth: 560, minHeight: 320, idealHeight: 440)
         #endif
@@ -1953,6 +1966,7 @@ private enum DetailDestination: Hashable, Identifiable {
     }.sheet(item: $relatedWork) { selected in
       AnyView(SiteDetails(session: session, library: library, site: site, workId: selected.id, preview: selected,
         locale: locale, incognito: incognito, tr: tr, close: { relatedWork = nil }).id(selected.id))
+        .parkBackPresentation()
     }.task(id: attempt) {
       if let searchRequest { searchRequest.load(loadDetail) }
       else { await loadDetail() }
@@ -2212,7 +2226,7 @@ private enum DetailDestination: Hashable, Identifiable {
           author: authorLabel ?? url.lastPathComponent, locale: locale, incognito: incognito, tr: tr, close: close)
       default:
         VStack {
-          Button(tr("返回"), action: close)
+          ParkBackButton(tr("返回"), action: close)
           if let problem {
             Text(tr(problem))
             Button(tr("重试")) { attempt += 1 }
@@ -2283,7 +2297,7 @@ private struct AuthorPlayRequest: Identifiable {
         }.id(play.id)
       } else {
         VStack(alignment: .leading) {
-          HStack { Button(tr("返回"), action: back); Text(tr("播放列表")).font(.headline) }.padding(.horizontal)
+          HStack { ParkBackButton(tr("返回"), action: back); Text(tr("播放列表")).font(.headline) }.padding(.horizontal)
           if problem { Button(tr("重试")) { attempt += 1 } }
           if let lists {
             if lists.isEmpty { Text(tr("没有播放列表")) }
@@ -2437,7 +2451,7 @@ private struct AuthorPlayRequest: Identifiable {
                     playlistItems: list.items, choosePlaylistItem: choose).id(key)
       } else {
         VStack {
-          Button(tr("返回"), action: close)
+          ParkBackButton(tr("返回"), action: close)
           if let error { Text(tr(error)); Button(tr("重试")) { retry += 1 } }
           else { ProgressView() }
         }
@@ -2515,6 +2529,7 @@ private struct AuthorPlayRequest: Identifiable {
       if let address = link {
         ContentLinkDestination(session: session, library: library, site: site, address: address, locale: locale,
           incognito: incognito, tr: tr, close: { link = nil })
+          .parkBackPresentation()
       }
     }
   }
@@ -2595,12 +2610,12 @@ private struct AuthorPlayRequest: Identifiable {
     }.siteConfirmation(prompt, tr: tr)
     .sheet(item: $selectedReply) { row in
       VStack(alignment: .leading) {
-        Button(tr("返回")) { selectedReply = nil }
+        ParkBackButton(tr("返回")) { selectedReply = nil }
         ScrollView {
           DetailEntriesPanel(session: session, library: library, site: site, work: work, kind: .comments,
             locale: locale, incognito: incognito, tr: tr, select: select, parent: row)
         }
-      }.padding()
+      }.padding().parkBackPresentation()
     }
   }
 

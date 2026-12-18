@@ -28,7 +28,7 @@ private struct AppleRuleConfirmation:Identifiable {
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
-                Button(tr("返回"),action:back)
+                ParkBackButton(tr("返回"), action: back)
                 Text(tr("内容过滤")).font(.headline)
                 Spacer()
                 Button(tr("刷新")) {tick += 1}
@@ -37,6 +37,7 @@ private struct AppleRuleConfirmation:Identifiable {
             if let rules { list(rules) }
             else if failed == nil { ProgressView() }
         }
+        .parkBackPresentation()
         .task(id:tick){await reload()}
         .sheet(item:$editor){draft in
             AppleRuleEditor(draft:draft,tr:tr) {term,names in

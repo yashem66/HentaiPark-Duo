@@ -608,7 +608,7 @@ enum ShortCachePlan {
   var body:some View {
     VStack {
       HStack {
-        Button(tr("返回"),action:close)
+        ParkBackButton(tr("返回"), action: close)
         if !pure {Text(site.name ?? site.key).lineLimit(1)}
         Spacer()
         Menu {
@@ -645,6 +645,7 @@ enum ShortCachePlan {
       if let message {Text(tr(message));Button(tr("重试")){if limited || !next{restart()}else{fetch()}}}
       else if next && job == nil && (rows.isEmpty || limited){Button(tr("加载更多")){limited=false;fetch()}}
     }.padding(.vertical).siteConfirmation(prompt,tr:tr)
+    .parkBackPresentation()
     .sheet(isPresented:$setup){ShortVideoSettings(session:session,tr:tr,close:{setup=false},changed:{p,r in preload=p;retained=r;updateDeck(play:deck.current?.player?.timeControlStatus != .paused)})}
     .alert(tr("内容已屏蔽"),isPresented:$confirmReveal){Button(tr("取消"),role:.cancel){};Button(tr("继续")){reveal=true;restart()}}
     .task{
@@ -714,8 +715,16 @@ enum ShortCachePlan {
   @State private var failed=false
   @State private var attempt=0
   var body:some View {
-    Form{
-      Button(tr("返回"),action:close)
+    VStack(alignment: .leading, spacing: 0) {
+      ParkBackButton(tr("返回"), action: close).padding(.horizontal)
+      settings
+    }
+    .disabled(saving)
+    .parkBackPresentation()
+  }
+
+  private var settings: some View {
+    Form {
       Text(tr("短视频设置")).font(.headline)
       if failed {Button(tr("重试")){attempt+=1}}
       if ready {
@@ -723,7 +732,7 @@ enum ShortCachePlan {
         Stepper(value:Binding(get:{retained},set:{set(false,$0)}),in:0...5){Text(tr("保留已看视频数")+" · "+String(retained))}
         Text(tr("提前加载后续视频，保留最近看过的视频及缓冲。仅在当前页面有效；设为 0 可关闭，数量越多占用的内存和流量越多。")).font(.caption)
       }
-    }.disabled(saving).task(id:attempt){
+    }.task(id:attempt){
       do {let v=try await session.shortVideoLimits();try Task.checkCancellation();preload=v.preload;retained=v.retained;failed=false;ready=true;changed?(preload,retained)}
       catch{if !Task.isCancelled{failed=true}}
     }
@@ -1126,14 +1135,9 @@ struct MovieReader: View {
   private var header: some View {
     HStack(spacing: 4) {
       if showBack {
-        Button { afterCheckpoint(back) } label: {
-          Image(systemName: "chevron.backward")
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .layoutPriority(1)
-        .accessibilityLabel(Text(tr("返回"))).accessibilityIdentifier("movie-back")
-        .disabled(changing)
+        ParkBackButton(tr("返回"), id: "movie-back") { afterCheckpoint(back) }
+          .layoutPriority(1)
+          .disabled(changing)
       }
       Text(verbatim: title).font(.headline).lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1217,6 +1221,7 @@ struct MovieReader: View {
             if id == key.chapterId { seek(player, milliseconds: ms) }
             else { changeTrack(target, offset: ms) }
           }, tr: tr, close: { showingVoiceTimeline = false })
+          .parkBackPresentation()
       }
     }
     if !captions.isEmpty {
@@ -1228,6 +1233,7 @@ struct MovieReader: View {
         VoiceCaptionPage(session: session, library: library, key: bundle ?? key, node: node, tr: tr,
           dismiss: { caption = nil }, seek: { seek(player, milliseconds: $0) },
           timeline: voiceTimeline, track: key.chapterId)
+          .parkBackPresentation()
       }
     }
     if voiceAudio || voiceInfo != nil {
@@ -1244,6 +1250,7 @@ struct MovieReader: View {
         if let voiceInfo {
           VoiceInformationPage(info: voiceInfo, key: key, session: incognito ? nil : session, track: title,
             offline: bundle != nil, tr: tr, close: { showingVoiceInfo = false })
+            .parkBackPresentation()
         }
       }
     }

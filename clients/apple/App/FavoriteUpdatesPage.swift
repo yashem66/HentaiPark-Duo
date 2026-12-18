@@ -38,7 +38,7 @@ import SwiftUI
       } else {
         VStack(alignment: .leading) {
           HStack {
-            Button(tr("返回"), action: back)
+            ParkBackButton(tr("返回"), action: back)
             Text(tr("书库更新")).font(.headline)
             Spacer()
             Button(tr("筛选")) { showFilters.toggle() }

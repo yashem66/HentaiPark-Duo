@@ -42,7 +42,7 @@ import ParkCore
   var body: some View {
     VStack {
       HStack {
-        Button(tr("返回")) { select(nil) }
+        ParkBackButton(tr("返回")) { select(nil) }
         if let position = media.firstIndex(of: selection) {
           Text("\(position + 1)/\(media.count)").monospacedDigit()
           Spacer()

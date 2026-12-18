@@ -93,9 +93,7 @@ struct VoiceTimelineGeometry {
     let request=CueRequest(track:currentSection?.id ?? "",node:node?.id ?? "",retry:retry)
     VStack(spacing: 0) {
       HStack {
-        Button(action: close) {
-          Image(systemName: "chevron.backward").frame(minWidth: 44, minHeight: 44)
-        }.accessibilityLabel(Text(tr("返回"))).accessibilityIdentifier("voice-timeline-close")
+        ParkBackButton(tr("返回"), id: "voice-timeline-close", action: close)
         Text(tr("当前曲目")).font(.headline).lineLimit(1)
         Spacer()
       }.padding(.horizontal, 8)
@@ -187,7 +185,7 @@ struct VoiceWorkInformation {
   var body:some View {
     let info=visible
     VStack(alignment:.leading) {
-      HStack {Text(tr("作品详情")).font(.headline);Spacer();Button(tr("返回"),action:close)}
+      HStack {Text(tr("作品详情")).font(.headline);Spacer();ParkBackButton(tr("返回"),action:close)}
       ScrollView {
         VStack(alignment:.leading,spacing:10) {
           Text(verbatim:info.title).font(.title2)
@@ -254,7 +252,7 @@ struct VoiceWorkInformation {
         }).id(active)
     } else {
       VStack(alignment: .leading) {
-        Button(tr("返回"), action: back).padding(.horizontal)
+        ParkBackButton(tr("返回"), action: back).padding(.horizontal)
         Text(folder?.name ?? work.title).font(.headline).padding(.horizontal)
         List {
           Picker(tr("媒体类型"),selection:$mediaFilter){
@@ -340,8 +338,10 @@ struct VoiceWorkInformation {
         let key=ChapterKey(source:site,workId:work.id,chapterId:node.id)
         if node.type=="subtitle"{
           VoiceCaptionPage(session:session,library:library,key:key,node:node,tr:tr,dismiss:{attachment=nil},seek:nil)
+            .parkBackPresentation()
         } else {
           VoiceAttachmentPage(session:session,library:library,key:key,node:node,tr:tr,close:{attachment=nil}).id(node.id)
+            .parkBackPresentation()
         }
       }
     }
@@ -376,7 +376,7 @@ enum VoiceScriptPage {
   @GestureState private var pinching:CGFloat=1
   var body:some View {
     VStack(alignment:.leading,spacing:12){
-      HStack{Button(tr("返回"),action:close);Text(node.name).font(.headline).lineLimit(2)}
+      HStack{ParkBackButton(tr("返回"),action:close);Text(node.name).font(.headline).lineLimit(2)}
       if let image{
         GeometryReader{g in
           let size=g.size
@@ -445,9 +445,7 @@ enum VoiceScriptPage {
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        Button(action: dismiss) {
-          Image(systemName: "chevron.backward").frame(minWidth: 44, minHeight: 44)
-        }.accessibilityLabel(Text(tr("返回"))).accessibilityIdentifier("voice-captions-close")
+        ParkBackButton(tr("返回"), id: "voice-captions-close", action: dismiss)
         Text(verbatim: node.name).font(.headline).lineLimit(1)
         Spacer()
       }.padding(.horizontal, 8)
@@ -505,7 +503,7 @@ enum VoiceScriptPage {
             self.selected = track
           }).id(current)
       } else if failed {
-        Button(tr("返回"), action: back)
+        ParkBackButton(tr("返回"), action: back)
         Button(tr("重试")) { attempt += 1 }
       } else { ProgressView() }
     }.task(id: attempt) {

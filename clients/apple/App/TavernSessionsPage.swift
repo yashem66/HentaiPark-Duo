@@ -247,7 +247,7 @@ private struct SessionFile: FileDocument {
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Button(tr("返回")) {
+                ParkBackButton(tr("返回"), id: "tavern-sessions-back") {
                     if selected == nil { close() }
                     else { perform { try await save();if initialSessionID != nil{close();return};try await reload();selected=nil;doc=nil } }
                 }

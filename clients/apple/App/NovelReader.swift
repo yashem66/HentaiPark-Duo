@@ -564,9 +564,8 @@ private enum NovelNotePanel: String, Identifiable {
     HStack(spacing: ParkGap.s) {
       if controls || view == nil {
         if showBack {
-          Button(action: back) { icon("返回", "chevron.backward") }
+          ParkBackButton(tr("返回"), id: "novel-back", action: back)
             .readerControlSurface()
-            .accessibilityIdentifier("novel-back")
             .layoutPriority(1)
         }
         Text(document.flatMap { $0.title.isEmpty ? nil : $0.title } ?? title)

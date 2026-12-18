@@ -343,8 +343,9 @@ import SwiftUI
       if let target,let selected{
         SubscriptionContentDestination(session:session,library:library,source:selected.id,dimension:"posts",value:target.id,label:target.label ?? target.id,locale:locale,incognito:incognito,tr:tr,close:{self.target=nil})
       }else{
-        List{
-          Button(tr("返回")){if selected==nil{close()}else{selected=nil;reset()}}
+        ParkBackList(title: tr("返回"), back: {
+          if selected == nil { close() } else { selected = nil; reset() }
+        }) {
           if let selected{
             Text(selected.name).font(.headline)
             if selected.communities{Toggle(tr("已加入频道"),isOn:Binding(get:{communities},set:{communities=$0;reset()}))}
@@ -400,7 +401,7 @@ import SwiftUI
         AppleSubscriptionPosts(session:session,library:library,site:site,value:value,label:label,locale:locale,incognito:incognito,tr:tr,close:close)
       }else if let site,let query {
         SourceResults(session:session,library:library,site:site,locale:locale,incognito:incognito,tr:tr,startingTag:query,close:close)
-      }else {VStack{Button(tr("返回"),action:close);if let error{Text(tr(error));Button(tr("重试")){retry+=1}}else{ProgressView()}}}
+      }else {VStack{ParkBackButton(tr("返回"),action:close);if let error{Text(tr(error));Button(tr("重试")){retry+=1}}else{ProgressView()}}}
     }.task(id:retry){
       error=nil
       do {
@@ -453,7 +454,7 @@ import SwiftUI
       }else if shorts{
         VStack{
           HStack{
-            Button(tr("返回")){shorts=false}
+            ParkBackButton(tr("返回")){shorts=false}
             Spacer()
             Button(tr("上一页")){clipIndex-=1}.disabled(clipIndex==0)
             Button(tr("下一页")){clipIndex+=1}.disabled(clipIndex+1>=clips.count)
@@ -469,8 +470,8 @@ import SwiftUI
       }else if let album{
         SiteAlbumPage(session:session,library:library,site:site,scope:album,locale:locale,incognito:incognito,tr:tr){self.album=nil}
       }else{
-        List{
-          Button(tr("返回"),action:close);Text(label).font(.headline)
+        ParkBackList(title: tr("返回"), back: close) {
+          Text(label).font(.headline)
           HStack{
             Button(tr("刷新")){replacement=true;retry+=1}.disabled(loading)
             if site.album{Button(tr("相册")){album=try? JSONEncoder().encode(["target":value])}}

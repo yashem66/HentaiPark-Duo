@@ -767,6 +767,130 @@ enum ParkAspect {
     }
 }
 
+// A vertical edge alone doesn't guarantee a navigation container (for example, in an overlay).
+// Only the owner of the current navigation bar opts its content into toolbar-based back actions.
+private struct ParkSideBackKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var parkUsesVerticalBar: Bool {
+        #if os(iOS)
+        if #available(iOS 27.1, *) { return toolbarVerticalEdge != nil }
+        #endif
+        return false
+    }
+
+    var parkSideBack: Bool {
+        get { self[ParkSideBackKey.self] }
+        set { self[ParkSideBackKey.self] = newValue }
+    }
+}
+
+#if os(iOS)
+@available(iOS 27.1, *)
+private struct ParkBackHost: ViewModifier {
+    @Environment(\.toolbarVerticalEdge) private var edge
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.parkSideBack, active && edge != nil)
+            .navigationBarBackButtonHidden(active)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(active && edge == nil ? .hidden : .automatic, for: .navigationBar)
+    }
+}
+#endif
+
+extension View {
+    /// Only use this for a sheet or overlay outside the presenting navigation stack.
+    @ViewBuilder func parkBackPresentation() -> some View {
+        #if os(iOS)
+        if #available(iOS 27.1, *) {
+            NavigationStack { self.parkBackHost() }
+        } else { self }
+        #else
+        self
+        #endif
+    }
+
+    /// Keep the view identity stable when a fold changes the toolbar axis or a reader opens.
+    @ViewBuilder func parkBackHost(when ownsBar: Bool = true, customBack: Bool = true) -> some View {
+        #if os(iOS)
+        if !ownsBar { self }
+        else if #available(iOS 27.1, *) { self.modifier(ParkBackHost(active: customBack)) }
+        else if #available(iOS 16, *) { self.toolbar(customBack ? .hidden : .automatic, for: .navigationBar) }
+        else { self }
+        #else
+        self
+        #endif
+    }
+}
+
+struct ParkBackButton: View {
+    let title: String
+    let id: String?
+    let action: () -> Void
+    @Environment(\.parkSideBack) private var side
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ title: String, id: String? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.id = id
+        self.action = action
+    }
+
+    var body: some View {
+        #if os(iOS)
+        if #available(iOS 27.1, *), side {
+            // Keep the toolbar declaration alive exactly as long as this control is visible.
+            Color.clear.frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(action: action) { Label(title, systemImage: "chevron.backward") }
+                            .buttonStyle(.automatic)
+                            .disabled(!enabled)
+                            .accessibilityIdentifier(id ?? "park-back")
+                    }
+                    .axisBehavior(.verticalPreferred)
+                }
+        } else { inline }
+        #else
+        inline
+        #endif
+    }
+
+    @ViewBuilder private var inline: some View {
+        if let id {
+            Button(action: action) {
+                Label(title, systemImage: "chevron.backward").labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier(id)
+        } else { Button(title, action: action) }
+    }
+}
+
+/// Keep the back action mounted even when the first list row scrolls off screen.
+struct ParkBackList<Content: View>: View {
+    let title: String
+    let back: () -> Void
+    @ViewBuilder let content: () -> Content
+    @Environment(\.parkSideBack) private var side
+
+    var body: some View {
+        List {
+            if !side { Button(title, action: back) }
+            content()
+        }
+        .background {
+            if side { ParkBackButton(title, action: back) }
+        }
+    }
+}
+
 private struct DiscoveryPushKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -823,7 +947,7 @@ struct DiscoveryBarHidden: ViewModifier {
 
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 17, *), pushed {
-            content.toolbar(inside ? .hidden : .automatic, for: .navigationBar)
+            content.parkBackHost(customBack: inside)
         } else { content }
     }
 }
@@ -867,13 +991,8 @@ struct ParkDiscoveryPage<Actions: View, Content: View>: View {
     private var standalone: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: ParkGap.s) {
-                Button(action: back) {
-                    if sheet { Text(backTitle).frame(minHeight: 44) }
-                    else {
-                        Label(backTitle, systemImage: "chevron.backward")
-                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }
-                }
+                if sheet { Button(backTitle, action: back).frame(minHeight: 44) }
+                else { ParkBackButton(backTitle, id: "discovery-back", action: back) }
                 Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 actions()

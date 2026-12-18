@@ -23,7 +23,7 @@ private struct TavernTarget: Identifiable {
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Button(tr("返回"), action: back)
+                ParkBackButton(tr("返回"), action: back)
                 Spacer()
                 Button(tr("会话")) { sessions = true }.accessibilityIdentifier("tavern-sessions")
                 Button(tr("AI 服务设置")) {serviceSettings=true}.accessibilityIdentifier("tavern-service-settings")
@@ -61,6 +61,7 @@ private struct TavernTarget: Identifiable {
         .sheet(isPresented:$serviceSettings) {TavernServicePage(session:session,library:InstalledSources.library,tr:tr)}
         .sheet(isPresented: $sessions, onDismiss: { revision += 1 }) {
             TavernSessionsPage(session:session,incognito:incognito,tr:tr,close:{ sessions=false }).id(incognito)
+                .parkBackPresentation()
         }
     }
 }

@@ -73,7 +73,7 @@ import UIKit
   }
   var body: some View {
     VStack(alignment: .leading) {
-      Button(tr("返回"), action: back)
+      ParkBackButton(tr("返回"), action: back)
       List {
         Text(work.title).font(.headline)
         if let list {
