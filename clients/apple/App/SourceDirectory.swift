@@ -852,6 +852,7 @@ enum SourceResultsMerge {
   @State private var input = ""
   @State private var keyword = ""
   @State private var works: [SiteWork] = []
+  @State private var gridAspect: CGFloat?
   @State private var statuses: [String: WorkCardStatus] = [:]
   @State private var replacingResults = false
   @State private var voiceForm = "all"
@@ -1076,7 +1077,7 @@ enum SourceResultsMerge {
             onBlocked: { works.removeAll { $0.id == item.id } })
         }
       } else if !visible.isEmpty {
-        let aspect = ParkAspect.batchAspect(for: visible, mediaType: site.mediaType, category: site.category)
+        let aspect = gridAspect ?? ParkAspect.defaultAspect(mediaType: site.mediaType, category: site.category)
         LazyVGrid(columns: columns, spacing: ParkGap.l) {
           ForEach(visible) { item in
             ParkWorkCard(session: session, library: library, site: site, work: item, aspect: aspect,
@@ -1248,6 +1249,11 @@ enum SourceResultsMerge {
         // an empty page. A later non-empty response replaces it atomically.
         if !(replacingResults && matching.isEmpty) {
           works = SourceResultsMerge.page(works, matching, replace: replacingResults, id: \.id)
+          // Later pages can use a different cover format. Resizing the rows above
+          // the viewport would move the reader even if the scroll offset stayed put.
+          if !usesRows, !works.isEmpty, before == 0 || replacingResults {
+            gridAspect = ParkAspect.batchAspect(for: works, mediaType: site.mediaType, category: site.category)
+          }
         }
         if works.count == before {
           emptyPages = replacingResults ? 1 : emptyPages + 1

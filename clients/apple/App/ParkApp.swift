@@ -2825,6 +2825,7 @@ private struct HomeWorkWidth: ViewModifier {
     let openWork: ((InstalledSite, String, SiteWork?) -> Void)?
     @StateObject private var prompt = SitePrompt()
     @State private var works: [SiteWork] = []
+    @State private var shelfAspect: CGFloat?
     private struct Selection: Identifiable {
         let id: String
         let preview: SiteWork?
@@ -2856,7 +2857,7 @@ private struct HomeWorkWidth: ViewModifier {
     }
 
     var body: some View {
-        let aspect = ParkAspect.batchAspect(for: works, mediaType: site.mediaType, category: site.category)
+        let aspect = shelfAspect ?? ParkAspect.batchAspect(for: works, mediaType: site.mediaType, category: site.category)
         let placeholder = ParkAspect.placeholderSymbol(mediaType: site.mediaType, category: site.category)
         let identity = "\(site.key)|\(site.entryFeed?.key ?? "")|\(locale)"
         let feed = "\(identity)|\(incognito)/\(revision)/\(retry)"
@@ -2924,6 +2925,7 @@ private struct HomeWorkWidth: ViewModifier {
                 loading = true
                 loadingMore = false
                 seenIDs.removeAll()
+                shelfAspect = nil
                 if !incognito, let cached = HomePreviewCache.load(site: site.key, identity: identity) {
                     works = cached
                 } else {
@@ -2958,6 +2960,11 @@ private struct HomeWorkWidth: ViewModifier {
                 }
                 try Task.checkCancellation()
                 let incoming = page.items.filter { seenIDs.insert($0.id).inserted }
+                // Card width and shelf height both depend on this ratio. Keep the
+                // first live batch's dimensions while extending the shelf.
+                if !incoming.isEmpty && (!append || works.isEmpty) {
+                    shelfAspect = ParkAspect.batchAspect(for: incoming, mediaType: site.mediaType, category: site.category)
+                }
                 if append {
                     works.append(contentsOf: incoming)
                     pageNumber += 1
