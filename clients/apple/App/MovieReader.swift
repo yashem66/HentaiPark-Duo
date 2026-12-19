@@ -78,6 +78,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   @Published private(set) var player: AVPlayer?
   @Published private(set) var web: WebPlayback?
   @Published private(set) var webPaused = true
+  @Published private(set) var playing = false
   @Published private(set) var failed = false
   @Published private(set) var confirmation: PlaybackConfirmation?
   @Published private(set) var failureMessage: String?
@@ -229,6 +230,8 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
         [weak self] player, _ in
         Task { @MainActor [weak self, weak player] in
           guard let self, let player, self.player === player else { return }
+          let playing = player.timeControlStatus == .playing
+          if self.playing != playing { self.playing = playing }
           if player.timeControlStatus == .paused {
             self.firstWait = nil
             PlaybackFocus.shared.release(self)
@@ -394,6 +397,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     statusObservation = nil
     firstWait = nil
     started = false
+    playing = false
     diagnostics = nil
     cancelPreparation()
     player?.currentItem?.cancelPendingSeeks()
@@ -941,11 +945,11 @@ private struct MovieStageLayout {
   let panel: CGRect
   let divided: Bool
 
-  init(_ proxy: GeometryProxy, native: Bool, queue: Bool, audio: Bool, episodes: Bool = false) {
+  init(_ proxy: GeometryProxy, useDivisions: Bool, queue: Bool, audio: Bool) {
     let bounds = CGRect(origin: .zero, size: proxy.size)
     var divisions: [CGRect] = []
     #if os(iOS) && compiler(>=6.4)
-    if #available(iOS 27.1, *), native {
+    if #available(iOS 27.1, *), useDivisions {
       divisions = proxy.reservedRegions(kind: .division).map { region in
         let area = region.frame
         let margin = region.margins
@@ -955,10 +959,10 @@ private struct MovieStageLayout {
       }
     }
     #endif
-    self.init(bounds: bounds, divisions: divisions, queue: queue, audio: audio, episodes: episodes)
+    self.init(bounds: bounds, divisions: divisions, queue: queue, audio: audio)
   }
 
-  init(bounds: CGRect, divisions: [CGRect], queue: Bool, audio: Bool, episodes: Bool = false) {
+  init(bounds: CGRect, divisions: [CGRect], queue: Bool, audio: Bool) {
     // Prefer the upper/leading pane for the picture and the lower/trailing pane for actions.
     for division in divisions where bounds.intersects(division) {
       if division.width >= division.height && division.minY >= 128 && bounds.height - division.maxY >= 96 {
@@ -981,8 +985,7 @@ private struct MovieStageLayout {
     } else {
       let strip: CGFloat = 50
       let height: CGFloat
-      if episodes { height = max(0, bounds.height - 56) }
-      else if audio && bounds.height >= 144 + 136 { height = max(144, min(212, bounds.height / 3)) }
+      if audio && bounds.height >= 144 + 136 { height = max(144, min(212, bounds.height / 3)) }
       else if bounds.height >= 320 + 136 { height = max(260, bounds.height * 0.64) }
       else { height = max(0, bounds.height - strip) }
       (picture, panel) = bounds.divided(atDistance: height, from: .minYEdge)
@@ -1198,6 +1201,12 @@ struct MovieReader: View {
   @State private var episodeError: String?
   @State private var episodeConfirmation: PlaybackConfirmation?
   @State private var requestedEpisode: Int?
+  @State private var showingEpisodes = false
+  @State private var controlsHidden = false
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+  @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var transition: Task<Void, Never>?
   @State private var caption: VoiceNode?
   @State private var showingVoiceInfo = false
@@ -1260,30 +1269,34 @@ struct MovieReader: View {
       Text(verbatim: title).font(.headline).lineLimit(1)
         .accessibilityIdentifier("movie-title")
         .frame(maxWidth: .infinity, alignment: .leading)
-      if chat.area != nil, chat.configuredKey == key, let session = playback.session,
-         playback.player != nil, !playback.failed {
-        MovieChatControls(chat: chat, session: session, enabled: $chatEnabled, tr: tr, retry: { chatRetry += 1 })
-      }
-      let options = playback.options
-      if let selected = playback.selectedLine, options.count > 1, options.indices.contains(selected) {
-        Menu {
-          ForEach(options.indices, id: \.self) { index in
-            Button(options[index].label) {
-              guard selected != index, !changing, playback.options == options else { return }
-              let choice = MoviePlayback.Line(index: index, label: options[index].label)
-              let resume = wantsPlayback
-              afterCheckpoint {
-                resumeOnLineChange = resume
-                line = choice
-                retry += 1
-              }
+      playbackMenus
+    }.padding(.horizontal, 8)
+  }
+
+  @ViewBuilder private var playbackMenus: some View {
+    if chat.area != nil, chat.configuredKey == key, let session = playback.session,
+       playback.player != nil, !playback.failed {
+      MovieChatControls(chat: chat, session: session, enabled: $chatEnabled, tr: tr, retry: { chatRetry += 1 })
+    }
+    let options = playback.options
+    if let selected = playback.selectedLine, options.count > 1, options.indices.contains(selected) {
+      Menu {
+        ForEach(options.indices, id: \.self) { index in
+          Button(options[index].label) {
+            guard selected != index, !changing, playback.options == options else { return }
+            let choice = MoviePlayback.Line(index: index, label: options[index].label)
+            let resume = wantsPlayback
+            afterCheckpoint {
+              resumeOnLineChange = resume
+              line = choice
+              retry += 1
             }
           }
-        } label: {
-          Text(verbatim: options[selected].label).lineLimit(1).frame(minWidth: 44, minHeight: 44)
-        }.disabled(changing)
-      }
-    }.padding(.horizontal, 8)
+        }
+      } label: {
+        Text(verbatim: options[selected].label).lineLimit(1).frame(minWidth: 44, minHeight: 44)
+      }.disabled(changing)
+    }
   }
 
   @ViewBuilder private var playlistControls: some View {
@@ -1308,61 +1321,113 @@ struct MovieReader: View {
     .disabled(playlistNext == nil)
   }
 
-  private func episodeButton(_ queue: VideoEpisodeReader.Queue, step: Int, compact: Bool) -> some View {
+  private func episodeButton(_ queue: VideoEpisodeReader.Queue, step: Int) -> some View {
     let target = queue.index + step
-    let label = tr(step < 0 ? "上一集" : "下一集")
     return Button { switchEpisode(to: target) } label: {
-      HStack(spacing: 5) {
-        if step < 0 { Image(systemName: "backward.end.fill") }
-        if !compact { Text(label) }
-        if step > 0 { Image(systemName: "forward.end.fill") }
-      }
-      .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+      Image(systemName: step < 0 ? "backward.end.fill" : "forward.end.fill")
+        .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     .buttonStyle(ParkPressStyle())
-    .accessibilityLabel(Text(label))
+    .accessibilityLabel(Text(tr(step < 0 ? "上一集" : "下一集")))
     .accessibilityIdentifier(step < 0 ? "episode-previous" : "episode-next")
     .disabled(!queue.items.indices.contains(target))
   }
 
-  private func episodeBar(_ queue: VideoEpisodeReader.Queue, compact: Bool) -> some View {
-    let count = "\(queue.index + 1) / \(queue.items.count)"
-    return HStack(spacing: 4) {
-      episodeButton(queue, step: -1, compact: compact)
-      Spacer(minLength: 0)
-      Menu {
-        ForEach(queue.items.indices, id: \.self) { i in
-          Button { switchEpisode(to: i) } label: {
-            if i == queue.index { Label(queue.items[i].title, systemImage: "checkmark") }
-            else { Text(verbatim: queue.items[i].title) }
-          }.disabled(i == queue.index)
-        }
-      } label: {
-        HStack(spacing: 5) {
-          if loadingEpisode != nil { ProgressView().controlSize(.small) }
-          else { Image(systemName: "list.bullet") }
-          if !compact { Text(tr("选集")) }
-          Text(verbatim: count).monospacedDigit().minimumScaleFactor(0.65)
-        }
-        .padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44)
-        .background(Color.primary.opacity(0.065), in: Capsule())
-      }
-      .accessibilityLabel(Text(tr("选集"))).accessibilityValue(Text(verbatim: count))
-      .accessibilityIdentifier("episode-list")
-      Spacer(minLength: 0)
-      episodeButton(queue, step: 1, compact: compact)
-    }
-    .font(.subheadline.weight(.semibold)).lineLimit(1)
-    .padding(.horizontal, 8)
+  private var canHideControls: Bool {
+    #if os(iOS)
+    !voiceOver && !switchControl && !showingEpisodes &&
+      episodeError == nil && !playback.saveFailed && loadingEpisode == nil &&
+      (playback.playing || (playback.web != nil && webReady && !webFailed && !playback.webPaused))
+    #else
+    false
+    #endif
   }
 
-  @ViewBuilder private func episodeControls(_ queue: VideoEpisodeReader.Queue) -> some View {
-    if #available(iOS 16, macOS 13, *) {
-      ViewThatFits(in: .horizontal) {
-        episodeBar(queue, compact: false)
-        episodeBar(queue, compact: true)
+  @ViewBuilder private func episodePicker(_ queue: VideoEpisodeReader.Queue) -> some View {
+    let picker = VStack(spacing: 0) {
+      HStack { playbackMenus }
+      ScrollViewReader { scroll in
+        ScrollView {
+          LazyVStack(spacing: 0) {
+            ForEach(queue.items.indices, id: \.self) { i in
+              queueRow(queue.items[i].title, selected: i == queue.index) {
+                showingEpisodes = false
+                switchEpisode(to: i)
+              }
+              .id(i)
+            }
+          }
+          .buttonStyle(.plain)
+        }
+        .onAppear { scroll.scrollTo(queue.index, anchor: .center) }
       }
-    } else { episodeBar(queue, compact: true) }
+      .frame(height: CGFloat(min(7, queue.items.count)) * 44)
+    }
+    .padding(10)
+    .frame(width: 280)
+    .foregroundStyle(.primary)
+    .preferredColorScheme(.dark)
+    #if os(iOS)
+    if #available(iOS 16.4, *) { picker.presentationCompactAdaptation(.popover) }
+    else { picker }
+    #else
+    picker
+    #endif
+  }
+
+  private func episodeBar(_ queue: VideoEpisodeReader.Queue) -> some View {
+    let count = "\(queue.index + 1) / \(queue.items.count)"
+    return HStack(spacing: 8) {
+      HStack(spacing: 0) {
+        episodeButton(queue, step: -1)
+        Button { showingEpisodes = true } label: {
+          HStack(spacing: 6) {
+            if loadingEpisode != nil { ProgressView().controlSize(.small) }
+            else { Image(systemName: "list.bullet") }
+            Text(verbatim: count).monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+          }
+          .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(tr("选集")))
+        .accessibilityValue(Text(verbatim: count + " · " + title))
+        .accessibilityIdentifier("episode-list")
+        .popover(isPresented: $showingEpisodes) { episodePicker(queue) }
+        episodeButton(queue, step: 1)
+      }
+      .disabled(loadingEpisode != nil)
+      .readerControlSurface()
+      if showBack {
+        ParkBackButton(tr("返回"), id: "movie-back") { afterCheckpoint(back) }
+          #if os(iOS)
+          .environment(\.parkSideBack, false)
+          #endif
+          .readerControlSurface()
+      }
+    }
+    .font(.subheadline.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    .foregroundStyle(.white).tint(.white)
+    .padding(10)
+  }
+
+  private func episodeControls(_ queue: VideoEpisodeReader.Queue) -> some View {
+    let hidden = controlsHidden && canHideControls
+    return ZStack(alignment: .topTrailing) {
+      if hidden {
+        // Keep edge navigation available without leaving any hidden buttons.
+        Color.clear.frame(width: 0, height: 0)
+          .parkBackAction(showBack ? { afterCheckpoint(back) } : nil)
+      } else {
+        episodeBar(queue).transition(.opacity)
+      }
+    }
+    .disabled(changing || obscured)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: hidden)
+    .onChange(of: canHideControls) { _ in controlsHidden = false }
+    .task(id: canHideControls && !hidden) {
+      guard canHideControls, !hidden else { return }
+      do { try await Task.sleep(nanoseconds: 2_600_000_000) } catch { return }
+      controlsHidden = true
+    }
   }
 
   @ViewBuilder private func voiceControls(_ player: AVPlayer, session: ProgressSession) -> some View {
@@ -1453,11 +1518,7 @@ struct MovieReader: View {
   private var queueList: some View {
     ScrollViewReader { scroll in
       List {
-        if let episodes {
-          ForEach(episodes.items.indices, id: \.self) { i in
-            queueRow(episodes.items[i].title, selected: i == episodes.index) { switchEpisode(to: i) }
-          }
-        } else if playlistPermission != nil {
+        if playlistPermission != nil {
           ForEach(playlistItems) { item in
             queueRow(item.title, selected: item.id == key.workId) {
               changeEpisode(item.id)
@@ -1470,10 +1531,7 @@ struct MovieReader: View {
         }
       }
       .listStyle(.plain)
-      .onAppear {
-        if let episodes { scroll.scrollTo(episodes.index, anchor: .center) }
-        else { scroll.scrollTo(playlistPermission != nil ? key.workId : key.chapterId, anchor: .center) }
-      }
+      .onAppear { scroll.scrollTo(playlistPermission != nil ? key.workId : key.chapterId, anchor: .center) }
     }
   }
 
@@ -1483,20 +1541,16 @@ struct MovieReader: View {
         MovieDividerControls(player: player, tr: tr, prominent: !queue && layout.panel.height >= 190)
           .disabled(phase != .active)
       }
-      if let episodes {
-        episodeControls(episodes).frame(minHeight: 50).disabled(loadingEpisode != nil)
-      } else {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 4) {
-            if playlistPermission != nil { playlistControls }
-            if let player = playback.player, let session = playback.session {
-              voiceControls(player, session: session)
-            }
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 4) {
+          if playlistPermission != nil { playlistControls }
+          if let player = playback.player, let session = playback.session {
+            voiceControls(player, session: session)
           }
-        }.fixedSize(horizontal: false, vertical: true)
-      }
-      if layout.panel.height >= (layout.divided ? 176 : 128) && (!tracks.isEmpty || playlistPermission != nil || episodes != nil) {
-        queueList.disabled(loadingEpisode != nil)
+        }
+      }.fixedSize(horizontal: false, vertical: true)
+      if layout.panel.height >= (layout.divided ? 176 : 128) && (!tracks.isEmpty || playlistPermission != nil) {
+        queueList
       }
     }.disabled(changing || obscured)
   }
@@ -1516,6 +1570,7 @@ struct MovieReader: View {
           policy: .video(web), suspended: playback.webPaused || obscured || phase != .active,
           ready: $webReady, failed: $webFailed
         )
+        .simultaneousGesture(TapGesture().onEnded(toggleControls), including: episodes == nil ? .subviews : .all)
         .allowsHitTesting(
           webReady && !webFailed && !playback.webPaused && !obscured && phase == .active)
         .task(id: webReady) {
@@ -1540,9 +1595,10 @@ struct MovieReader: View {
             guard chatActive, let library, let session = playback.session else { chat.stop(); return }
             await chat.listen(library, session: session, key: key)
           }
-          .overlay(alignment: .topTrailing) {
+          .overlay(alignment: episodes == nil ? .topTrailing : .top) {
             if playback.temporarySpeed {
               Text("2×").monospacedDigit().padding(6).background(.regularMaterial, in: Capsule())
+                .padding(.top, episodes != nil && !controlsHidden ? 54 : 0)
                 .padding().allowsHitTesting(false)
             }
           }
@@ -1560,10 +1616,12 @@ struct MovieReader: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      header
+      if episodes == nil { header }
       GeometryReader { proxy in
-        let queue = episodes != nil || playlistPermission != nil || (playback.player != nil && (!tracks.isEmpty || !captions.isEmpty))
-        let layout = MovieStageLayout(proxy, native: playback.player != nil, queue: queue, audio: voiceAudio, episodes: episodes != nil)
+        let queue = playlistPermission != nil || (playback.player != nil && (!tracks.isEmpty || !captions.isEmpty))
+        // A series uses AVKit's full viewport. Episode actions never allocate a pane.
+        let layout = MovieStageLayout(proxy, useDivisions: episodes == nil && playback.player != nil,
+                                      queue: queue, audio: voiceAudio)
         ZStack(alignment: .topLeading) {
           media
             .frame(width: layout.picture.width, height: layout.picture.height)
@@ -1576,23 +1634,30 @@ struct MovieReader: View {
         }
         .background(layout.divided && !queue ? Color.black : Color.clear)
       }
-      if let episodeError, let requestedEpisode, let episodes, episodes.items.indices.contains(requestedEpisode) {
-        HStack {
-          VStack(alignment: .leading) {
-            Text(verbatim: episodes.items[requestedEpisode].title).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Text(tr(episodeError)).font(.footnote).foregroundStyle(.secondary)
+      .ignoresSafeArea(.container, edges: episodes == nil ? [] : .all)
+      .overlay(alignment: .topTrailing) {
+        if let episodes {
+          VStack(alignment: .trailing, spacing: 0) {
+            episodeControls(episodes)
+            if episodeError != nil || playback.saveFailed { episodeWarning(episodes) }
           }
-          if let episodeConfirmation {
-            MovieConfirmationButton(page: episodeConfirmation, tr: tr) { switchEpisode(to: requestedEpisode) }
-          } else {
-            Button(tr("重试")) { switchEpisode(to: requestedEpisode) }.frame(minHeight: 44)
-          }
-        }.padding(.horizontal).accessibilityIdentifier("episode-error")
+          #if os(iOS)
+          .statusBarHidden()
+          #endif
+        }
       }
       if voiceBackgroundError { Text(tr("后台播放不可用")) }
-      if playback.saveFailed {
-        if playback.player != nil { Button(tr("保存失败，请重试")) { playback.checkpoint() } }
-        else { Text(tr("保存失败")) }
+      if episodes == nil { saveWarning }
+    }
+    .environment(\.colorScheme, episodes == nil ? colorScheme : .dark)
+    .background {
+      if episodes != nil {
+        #if os(iOS)
+        if #available(iOS 16, *) { Color.black.ignoresSafeArea().toolbar(.hidden, for: .navigationBar) }
+        else { Color.black.ignoresSafeArea() }
+        #else
+        Color.black
+        #endif
       }
     }
     .task(id: retry) {
@@ -1651,6 +1716,7 @@ struct MovieReader: View {
     #endif
     .onChange(of: obscured) { hidden in
       if hidden {
+        showingEpisodes = false
         cancelEpisode()
         dismissVoiceSheets()
         playback.interrupt()
@@ -1682,11 +1748,48 @@ struct MovieReader: View {
       playback.close()
     }
   }
+
+  private func episodeWarning(_ queue: VideoEpisodeReader.Queue) -> some View {
+    VStack(spacing: 4) {
+      if let episodeError, let requestedEpisode, queue.items.indices.contains(requestedEpisode) {
+        HStack {
+          VStack(alignment: .leading) {
+            Text(verbatim: queue.items[requestedEpisode].title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Text(tr(episodeError)).font(.footnote).foregroundStyle(.secondary)
+          }
+          if let episodeConfirmation {
+            MovieConfirmationButton(page: episodeConfirmation, tr: tr) { switchEpisode(to: requestedEpisode) }
+          } else {
+            Button(tr("重试")) { switchEpisode(to: requestedEpisode) }.frame(minHeight: 44)
+          }
+          Button { self.episodeError = nil } label: {
+            Image(systemName: "xmark").frame(width: 44, height: 44)
+          }.accessibilityLabel(tr("关闭"))
+        }.accessibilityIdentifier("episode-error")
+      }
+      saveWarning
+    }
+    .padding(.horizontal, 12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+    .padding(.horizontal, 10)
+  }
+
+  @ViewBuilder private var saveWarning: some View {
+    if playback.saveFailed {
+      if playback.player != nil { Button(tr("保存失败，请重试")) { playback.checkpoint() }.frame(minHeight: 44) }
+      else { Text(tr("保存失败")) }
+    }
+  }
+
+  private func toggleControls() {
+    if canHideControls { controlsHidden.toggle() }
+  }
+
   @ViewBuilder private func movieSurface(_ player: AVPlayer) -> some View {
     #if os(iOS)
       MovieTouchPlayer(player: player, holdEnabled: phase == .active && !obscured,
         automaticNowPlaying: !voiceAudio && !incognito && !obscured, change: playback.holdSpeed,
         episodeStep: episodes.map { queue in { step in switchEpisode(to: queue.index + step) } },
+        toggleControls: toggleControls,
         chat: chatActive ? chat : nil)
         .accessibilityIdentifier("movie-player")
     #else
@@ -1787,12 +1890,23 @@ struct MovieReader: View {
   let automaticNowPlaying: Bool
   let change: (Bool) -> Void
   let episodeStep: ((Int) -> Void)?
+  let toggleControls: () -> Void
   let chat: MovieChat?
 
   final class Coordinator: NSObject, UIGestureRecognizerDelegate {
     var chatView: UIHostingController<MovieChatCanvas>?
     var change: ((Bool) -> Void)?
     var episodeStep: ((Int) -> Void)?
+    var toggleControls: (() -> Void)?
+    lazy var tap: UITapGestureRecognizer = {
+      let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+      tap.cancelsTouchesInView = false
+      tap.delaysTouchesEnded = false
+      tap.delegate = self
+      return tap
+    }()
+    @objc private func tapped() { toggleControls?() }
+
     lazy var swipe: UIPanGestureRecognizer = {
       let pan = UIPanGestureRecognizer(target: self, action: #selector(turn(_:)))
       pan.maximumNumberOfTouches = 1
@@ -1870,10 +1984,13 @@ struct MovieReader: View {
     if controller.player !== player { controller.player = player }
     context.coordinator.change = change
     context.coordinator.episodeStep = episodeStep
+    context.coordinator.toggleControls = toggleControls
     if episodeStep != nil, context.coordinator.swipe.view == nil {
       controller.view.addGestureRecognizer(context.coordinator.swipe)
+      controller.view.addGestureRecognizer(context.coordinator.tap)
     } else if episodeStep == nil, context.coordinator.swipe.view != nil {
       controller.view.removeGestureRecognizer(context.coordinator.swipe)
+      controller.view.removeGestureRecognizer(context.coordinator.tap)
     }
     context.coordinator.hold.isEnabled = holdEnabled
     if let chat, let surface = controller.contentOverlayView, context.coordinator.chatView == nil {
@@ -1903,6 +2020,8 @@ struct MovieReader: View {
     removeChat(coordinator)
     controller.view.removeGestureRecognizer(coordinator.hold)
     controller.view.removeGestureRecognizer(coordinator.swipe)
+    controller.view.removeGestureRecognizer(coordinator.tap)
+    coordinator.toggleControls = nil
     coordinator.episodeStep = nil
     coordinator.change?(false)
     coordinator.change = nil
