@@ -1420,8 +1420,9 @@ private extension LibraryDestination {
                     incognito: access.privacy?.incognito == true, showBack: showBack,
                     tr: access.tr, back: back).id(key)
             } else if work.media == "video" {
-                MovieReader(key: key, title: work.chapters.first(where: { $0.id == key.chapterId })?.title ?? work.title,
-                             incognito: access.privacy?.incognito == true, showBack: showBack, tr: access.tr, back: back, library:online).id(key)
+                VideoEpisodeReader(key: key, work: work, incognito: access.privacy?.incognito == true,
+                                   showBack: showBack, tr: access.tr, back: back, library: online,
+                                   resumeSession: offline ? nil : session).id(key)
             } else {
                 PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:back,library:online,changeChapter: { route.wrappedValue = .chapter($0) }).id(work.libraryID)
             }

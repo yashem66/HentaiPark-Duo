@@ -1613,12 +1613,8 @@ private enum DetailDestination: Hashable, Identifiable {
           back: { self.chapter = nil }, library: library, changeChapter: { self.chapter = $0 }, navigationAnchor: $novelAnchor
         ).id(chapter)
       } else if work.media == "video" {
-        MovieReader(
-          key: chapter,
-          title: work.chapters.first { $0.id == chapter.chapterId }?.title ?? work.title,
-          incognito: incognito,
-          showBack: true, tr: tr, back: { self.chapter = nil }, library: library
-        ).id(chapter)
+        VideoEpisodeReader(key: chapter, work: work, incognito: incognito, showBack: true,
+                           tr: tr, back: { self.chapter = nil }, library: library).id(chapter)
       } else {
         PageReader(
           incognito: incognito, tr: tr, session: session, key: chapter, work: work, showBack: true,
