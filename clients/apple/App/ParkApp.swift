@@ -793,8 +793,10 @@ private extension LibraryDestination {
             } detail: {
                 if case .categories? = destinations[index] {
                     detail(showBack: false, index: index)
+                        .parkEdgeNavigation(enabled: horizontalSize == .regular)
                 } else if case .settings? = destinations[index] {
                     detail(showBack: false, index: index)
+                        .parkEdgeBack(enabled: horizontalSize == .regular) { leave(index) }
                         .navigationTitle(access.tr("应用设置"))
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
@@ -816,6 +818,7 @@ private extension LibraryDestination {
                 }
             }
             .navigationSplitViewStyle(.balanced)
+            .parkEdgeNavigation(enabled: horizontalSize == .regular && !reading && destinations[index] != nil, split: true)
             // Keep the sidebar mounted. A chapter has one full-window lifetime independent
             // of the split view's compact push and regular-width column transitions.
             .opacity(reading ? 0 : 1)
@@ -1902,6 +1905,7 @@ private enum PrivateComicMode {
                     viewport = next
                 }
         }
+        .parkBackAction(showBack ? back : nil)
         .task(id: visibleRead?.token) { await saveVisiblePage() }
         #if os(iOS)
         .background {
@@ -3090,7 +3094,9 @@ private struct MissingRestoredSite:Identifiable {
                 if busy {ProgressView()}
             }.frame(maxWidth:.infinity,alignment:.leading)}
             Button(tr("跳过"),action:resolved)
-        }.padding().disabled(busy)
+        }.padding()
+        .parkEdgeBack(perform: close)
+        .disabled(busy)
         .interactiveDismissDisabled(busy)
         .task(id:attempt){await previewIndex()}
         .onDisappear{checking?.cancel()}
@@ -4011,6 +4017,7 @@ private struct ThemeSample: View {
             if let session {
                 SubscriptionPage(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
                     tr: access.tr, back: { subscriptionSettings = false }, fromSettings: true)
+                .parkEdgeNavigation()
                 #if os(macOS)
                 .frame(minWidth: 460, minHeight: 390)
                 #endif

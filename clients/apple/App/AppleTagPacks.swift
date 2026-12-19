@@ -198,6 +198,7 @@ import SwiftUI
       if operation != nil { ProgressView() }
       if let message { Text(message).font(.caption) }
     }.padding()
+    .parkEdgeBack(enabled: operation == nil) { dismiss() }
     #if os(macOS)
     .frame(minWidth: 400, minHeight: 320)
     #endif

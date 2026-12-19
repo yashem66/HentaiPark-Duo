@@ -547,6 +547,8 @@ enum HistoryVisible {
     private func detail(_ work: LibraryWork) -> some View {
         StoredSiteDetails(session: session, source: work.source, workId: work.workId, title: work.title,
                           locale: locale, incognito: incognito, tr: tr, back: { target = nil })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
     }
 
     private func loadCatalogIfNeeded() async throws {
@@ -564,12 +566,17 @@ enum HistoryVisible {
         catalogLoaded = true
     }
 
+    private func leaveHistory() {
+        if selecting { clearSelection() } else { dismiss() }
+    }
+
     var body: some View {
         let results = visible
         Group {
             #if os(iOS)
             NavigationView {
                 historyBrowser(results)
+                    .parkEdgeBack(enabled: target == nil, perform: leaveHistory)
                     .navigationTitle(tr("浏览历史"))
                     .navigationBarTitleDisplayMode(.inline)
                     .historySearch(query: $query, title: tr("搜索历史"), presented: $searchPresented, focus: $searchFocused)
@@ -578,7 +585,7 @@ enum HistoryVisible {
                     }
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button { if selecting { clearSelection() } else { dismiss() } } label: {
+                            Button(action: leaveHistory) {
                                 Label(tr(selecting ? "取消选择" : "关闭"), systemImage: "xmark")
                             }
                             .keyboardShortcut(.cancelAction)
@@ -593,7 +600,7 @@ enum HistoryVisible {
                         NavigationLink(isActive: Binding(get: { target != nil }, set: { if !$0 { target = nil } })) {
                             if let target {
                                 if #available(iOS 27.1, *) { detail(target).parkBackHost() }
-                                else { detail(target).navigationBarHidden(true) }
+                                else { detail(target).navigationBarHidden(true).parkEdgeNavigation() }
                             }
                         } label: { EmptyView() }
                         .hidden()

@@ -68,6 +68,7 @@ private struct TurnTarget:Identifiable{
             else if !complete{Button(tr(action)){generate()}.disabled(endpoint.isEmpty || model.isEmpty)}
             if job==nil && pending==nil{Button(tr("返回")){dismiss()}}
         }.padding().interactiveDismissDisabled(job != nil || pending != nil)
+        .parkEdgeBack(enabled: job == nil && pending == nil) { dismiss() }
         .task{
             do{let s=try await app.tavernServiceSettings();endpoint=s.endpoint;model=s.model
                 if endpoint.isEmpty || model.isEmpty{errorKey="请先在酒馆设置中配置 AI 服务"}}
@@ -118,7 +119,9 @@ private struct SummaryTarget:Identifiable {let id=UUID(),handle:LocalTavernSessi
                 }
             }
             Button(tr("返回")){job?.cancel();dismiss()}
-        }.padding().task{
+        }.padding()
+        .parkEdgeBack(enabled: job == nil) { dismiss() }
+        .task{
             do{endpoint=try await app.tavernServiceSettings().endpoint;if endpoint.isEmpty{error="请先在酒馆设置中配置 AI 服务"}}
             catch{if !Task.isCancelled{self.error="加载失败"}}
         }.onDisappear{job?.cancel()}

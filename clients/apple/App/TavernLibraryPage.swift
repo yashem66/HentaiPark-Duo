@@ -157,6 +157,9 @@ private struct TavernTarget: Identifiable {
                 TavernEditorForm(draft: draft, tr: tr, close: close, reload: { self.draft = nil; revision += 1 })
             } else if failed {
                 VStack { Button(tr("重试")) { revision += 1 }; Button(tr("返回"), action: close) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .parkEdgeBack(perform: close)
             } else { ProgressView() }
         }
         #if os(macOS)
@@ -213,6 +216,11 @@ private struct TavernTarget: Identifiable {
             catch { draft.failure = "保存失败，请重试" }
         }
     }
+    private func leaveEditor() {
+        if let base = draft.previewBase { draft.content = base; draft.previewBase = nil }
+        else { action { try await draft.flush(); close() } }
+    }
+
     private var entries: [(String, [String: Any])] {
         if let array = fields["entries"] as? [Any] {
             return array.enumerated().compactMap { index, value in
@@ -289,10 +297,7 @@ private struct TavernTarget: Identifiable {
             .navigationTitle(tr(card ? "编辑角色卡" : "编辑世界书"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(tr("返回")) {
-                        if let base = draft.previewBase { draft.content = base; draft.previewBase = nil }
-                        else { action { try await draft.flush(); close() } }
-                    }.disabled(busy)
+                    Button(tr("返回"), action: leaveEditor).disabled(busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(tr("保存")) { action { try await draft.save(copy: false); close() } }.disabled(busy)
@@ -301,6 +306,7 @@ private struct TavernTarget: Identifiable {
         }
         #if os(iOS)
         .navigationViewStyle(.stack)
+        .parkEdgeBack(enabled: !busy, perform: leaveEditor)
         #endif
         .interactiveDismissDisabled(busy || draft.pending || draft.previewBase != nil || draft.failure != nil)
         .sheet(item:$fieldTarget){ target in
@@ -344,6 +350,7 @@ private struct TavernTarget: Identifiable {
                 }
                 Button(tr("返回")) { versions = nil }
             }.padding()
+            .parkEdgeBack { versions = nil }
             #if os(macOS)
             .frame(minWidth: 480, minHeight: 260)
             #endif

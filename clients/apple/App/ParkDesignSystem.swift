@@ -788,6 +788,179 @@ extension EnvironmentValues {
 }
 
 #if os(iOS)
+/// Keep the handler local to the presented page. An editor can change what "back"
+/// does without replacing its button, so update the closure even for the same owner.
+private struct ParkBackAction: Equatable {
+    let owner: UUID
+    let perform: () -> Void
+    private let revision = UUID()
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.revision == rhs.revision }
+}
+
+private enum ParkBackActionKey: PreferenceKey {
+    static var defaultValue: ParkBackAction? { nil }
+    static func reduce(value: inout ParkBackAction?, nextValue: () -> ParkBackAction?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+private struct ParkBackSource: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @State private var owner = UUID()
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        content.preference(key: ParkBackActionKey.self, value: enabled ? action.map {
+            ParkBackAction(owner: owner, perform: $0)
+        } : nil)
+    }
+}
+
+private final class ParkBackRoute {
+    var action: ParkBackAction?
+    // In a split view, a drag at the window edge starts in the sidebar.
+    // Follow the visible detail's own back action, including nested readers.
+    weak var detail: ParkBackRoute?
+    var current: ParkBackAction? {
+        if let detail { return detail.action }
+        return action
+    }
+}
+
+private enum ParkSplitBackKey: EnvironmentKey {
+    static var defaultValue: ParkBackRoute? { nil }
+}
+
+private extension EnvironmentValues {
+    var parkSplitBack: ParkBackRoute? {
+        get { self[ParkSplitBackKey.self] }
+        set { self[ParkSplitBackKey.self] = newValue }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct ParkBackPan: UIGestureRecognizerRepresentable {
+    let route: ParkBackRoute
+    let rtl: Bool
+    let enabled: Bool
+    @Binding var progress: CGFloat
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let route: ParkBackRoute
+        var rtl = false
+        var owner: UUID?
+
+        init(route: ParkBackRoute) { self.route = route }
+
+        // Test the edge of this page, including the inset edge of a sheet.
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard route.current != nil, let view = gesture.view else { return false }
+            let x = touch.location(in: view).x
+            let inset = rtl ? view.bounds.maxX - x : x - view.bounds.minX
+            // A Duo vertical toolbar can occupy the physical leading edge.
+            let safe = rtl ? view.safeAreaInsets.right : view.safeAreaInsets.left
+            return (0...24).contains(inset) || (0...24).contains(inset - safe)
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let current = route.current else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            guard (rtl ? -velocity.x : velocity.x) > abs(velocity.y) else { return false }
+            owner = current.owner
+            return true
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator(route: route) }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        pan.maximumNumberOfTouches = 1
+        context.coordinator.rtl = rtl
+        pan.isEnabled = enabled
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        if pan.isEnabled != enabled { pan.isEnabled = enabled }
+        context.coordinator.rtl = rtl
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let delta = pan.translation(in: pan.view)
+        let direction: CGFloat = rtl ? -1 : 1
+        let travel = direction * delta.x
+        let threshold = min(160, max(80, (pan.view?.bounds.width ?? 0) * 0.25))
+        let active = pan.state == .began || pan.state == .changed
+        progress = active ? min(1, max(0, travel / threshold)) : 0
+        guard pan.state == .ended, let current = route.current,
+              context.coordinator.owner == current.owner else { return }
+        let speed = direction * pan.velocity(in: pan.view).x
+        guard travel > abs(delta.y), speed > -150,
+              travel >= threshold || (travel >= 44 && speed > 650) else { return }
+        current.perform()
+    }
+}
+
+private struct ParkEdgeNavigation: ViewModifier {
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.parkSplitBack) private var parent
+    @State private var route = ParkBackRoute()
+    @State private var progress: CGFloat = 0
+    let enabled: Bool
+    let split: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content
+                .environment(\.parkSplitBack, split ? route : nil)
+                .onAppear { parent?.detail = route }
+                .onDisappear { if parent?.detail === route { parent?.detail = nil } }
+                .onPreferenceChange(ParkBackActionKey.self) { [route] value in route.action = value }
+                .transformPreference(ParkBackActionKey.self) { $0 = nil }
+                .gesture(ParkBackPan(route: route, rtl: direction == .rightToLeft, enabled: enabled, progress: $progress))
+                .overlay(alignment: .leading) {
+                    if progress > 0 {
+                        Image(systemName: "chevron.backward")
+                            .font(.headline).frame(width: 40, height: 40)
+                            .background(.regularMaterial, in: Circle())
+                            .padding(.leading, reduceMotion ? 12 : 40 * progress - 28)
+                            .opacity(progress)
+                            .accessibilityHidden(true).allowsHitTesting(false)
+                    }
+                }
+        } else { content }
+    }
+}
+#endif
+
+extension View {
+    @ViewBuilder func parkBackAction(_ action: (() -> Void)?) -> some View {
+        #if os(iOS)
+        modifier(ParkBackSource(action: action))
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func parkEdgeNavigation(enabled: Bool = true, split: Bool = false) -> some View {
+        #if os(iOS)
+        modifier(ParkEdgeNavigation(enabled: enabled, split: split))
+        #else
+        self
+        #endif
+    }
+
+    /// For a standalone page whose back button lives in a system toolbar or form.
+    func parkEdgeBack(enabled: Bool = true, perform: @escaping () -> Void) -> some View {
+        parkBackAction(perform).parkEdgeNavigation(enabled: enabled)
+    }
+}
+
+#if os(iOS)
 @available(iOS 27.1, *)
 private struct ParkBackHost: ViewModifier {
     @Environment(\.toolbarVerticalEdge) private var edge
@@ -795,6 +968,7 @@ private struct ParkBackHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .parkEdgeNavigation(enabled: active)
             .environment(\.parkSideBack, active && edge != nil)
             .navigationBarBackButtonHidden(active)
             .navigationBarTitleDisplayMode(.inline)
@@ -808,8 +982,8 @@ extension View {
     @ViewBuilder func parkBackPresentation() -> some View {
         #if os(iOS)
         if #available(iOS 27.1, *) {
-            NavigationStack { self.parkBackHost() }
-        } else { self }
+            NavigationStack { self.parkBackHost() }.environment(\.parkSplitBack, nil)
+        } else { self.parkEdgeNavigation().environment(\.parkSplitBack, nil) }
         #else
         self
         #endif
@@ -820,7 +994,7 @@ extension View {
         #if os(iOS)
         if !ownsBar { self }
         else if #available(iOS 27.1, *) { self.modifier(ParkBackHost(active: customBack)) }
-        else if #available(iOS 16, *) { self.toolbar(customBack ? .hidden : .automatic, for: .navigationBar) }
+        else if #available(iOS 16, *) { self.parkEdgeNavigation(enabled: customBack).toolbar(customBack ? .hidden : .automatic, for: .navigationBar) }
         else { self }
         #else
         self
@@ -841,7 +1015,9 @@ struct ParkBackButton: View {
         self.action = action
     }
 
-    var body: some View {
+    var body: some View { control.parkBackAction(action) }
+
+    @ViewBuilder private var control: some View {
         #if os(iOS)
         if #available(iOS 27.1, *), side {
             // Keep the toolbar declaration alive exactly as long as this control is visible.
@@ -885,6 +1061,7 @@ struct ParkBackList<Content: View>: View {
             if !side { Button(title, action: back) }
             content()
         }
+        .parkBackAction(back)
         .background {
             if side { ParkBackButton(title, action: back) }
         }
@@ -968,6 +1145,7 @@ struct ParkDiscoveryPage<Actions: View, Content: View>: View {
         if #available(iOS 16, *), sheet {
             NavigationStack {
                 content()
+                    .parkEdgeBack(perform: back)
                     .navigationTitle(title)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {

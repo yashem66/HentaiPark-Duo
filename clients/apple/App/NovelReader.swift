@@ -449,6 +449,7 @@ private enum NovelNotePanel: String, Identifiable {
 
   var body: some View {
     readerLifecycle
+      .parkBackAction(showBack ? back : nil)
       #if os(iOS)
       .sheet(isPresented: $showingAppearance) { appearanceSheet }
       .parkFeedback(.selection, trigger: style?.novelTheme, active: showingAppearance)
@@ -1349,7 +1350,9 @@ private enum NovelNotePanel: String, Identifiable {
           Button(tr("保存")) { Task { await save() } }.disabled(editing == nil && sourceRange == nil)
         }
       }
-    }.padding().disabled(busy)
+    }.padding()
+    .parkEdgeBack(enabled: panel == .list && editing == nil, perform: close)
+    .disabled(busy)
     .task { if panel == .list { await refresh() } }
     .alert(tr("删除"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { note in
       Button(tr("删除"), role: .destructive) { Task { await remove(note) } }

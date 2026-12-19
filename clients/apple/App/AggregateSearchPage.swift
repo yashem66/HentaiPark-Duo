@@ -393,6 +393,10 @@ private struct SearchOverview: View {
 
   private func closeDetail() { show(nil) }
 
+  private func leaveSearch() {
+    if group != nil { group = nil } else { closeDetail(); back() }
+  }
+
   private func isSelected(_ site: InstalledSite, _ item: SiteWork) -> Bool {
     guard case .work(let source, let work) = destination else { return false }
     return source.key == site.key && work.id == item.id
@@ -609,9 +613,7 @@ private struct SearchOverview: View {
 
   @ViewBuilder private var legacyHeader: some View {
     HStack {
-      ParkBackButton(tr("返回")) {
-        if group != nil { group = nil } else { closeDetail(); back() }
-      }
+      ParkBackButton(tr("返回"), action: leaveSearch)
       if let group, let row = rows.first(where: { $0.id == group }) {
         Text(row.site.name ?? row.id).font(.headline)
       } else {
@@ -807,9 +809,7 @@ private struct SearchOverview: View {
   }
 
   private var backButton: some View {
-    Button {
-      if group != nil { group = nil } else { closeDetail(); back() }
-    } label: { Label(tr("返回"), systemImage: "chevron.backward") }
+    Button(action: leaveSearch) { Label(tr("返回"), systemImage: "chevron.backward") }
       .accessibilityIdentifier("aggregate-back")
   }
 
@@ -898,6 +898,8 @@ private struct SearchOverview: View {
       }
     }
     .navigationSplitViewStyle(.balanced)
+    .parkBackAction(leaveSearch)
+    .parkEdgeNavigation(enabled: destination == nil || horizontalSize == .regular, split: true)
   }
   #endif
 

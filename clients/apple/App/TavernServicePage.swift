@@ -65,7 +65,9 @@ import SwiftUI
             } else { Button(tr("重试")) {Task {await load()}} }
             if job != nil {HStack {ProgressView();Button(tr("取消")) {job?.cancel()}}}
             if let notice {Text(tr(notice)).font(.caption)}
-        }.padding().task {await load()}.onDisappear {job?.cancel();key=""}
+        }.padding()
+        .parkEdgeBack(enabled: job == nil) { dismiss() }
+        .task {await load()}.onDisappear {job?.cancel();key=""}
         .onChange(of:form.endpoint) {_ in choices=[];notice=nil}
         .onChange(of:key) {_ in choices=[]}
         .onChange(of:clear) {_ in choices=[]}
@@ -114,7 +116,9 @@ import SwiftUI
                 }
             }
             if let failure {Text(tr(failure)).foregroundColor(.red)}
-        }.padding().task {
+        }.padding()
+        .parkEdgeBack(enabled: task == nil) { dismiss() }
+        .task {
             do {endpoint=try await session.tavernServiceSettings().endpoint
                 if endpoint.isEmpty {failure="请先在酒馆设置中配置 AI 服务"}
             }catch{if !Task.isCancelled{failure="加载失败"}}
@@ -198,7 +202,9 @@ import SwiftUI
             }.disabled(job != nil)
             if job != nil{HStack{ProgressView();Button(tr("取消")){job?.cancel()}}}
             if let error{Text(tr(error)).foregroundColor(.red)}
-        }.padding().task{
+        }.padding()
+        .parkEdgeBack(enabled: job == nil) { dismiss() }
+        .task{
             do{endpoint=try await session.tavernServiceSettings().endpoint;if endpoint.isEmpty{error="请先在酒馆设置中配置 AI 服务"}}
             catch{if !Task.isCancelled{self.error="加载失败"}}
         }.onChange(of:brief){_ in outline=nil;reset()}.onDisappear{job?.cancel()}

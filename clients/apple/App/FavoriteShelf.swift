@@ -105,6 +105,7 @@ private extension View {
             #if os(iOS)
             if #available(iOS 17.0, *) {
                 categoryList
+                    .parkBackAction(back)
                     .navigationTitle(tr("管理分类"))
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -251,6 +252,12 @@ private extension View {
     @State private var failed = false
     @State private var request = 0
 
+    private func goBack() {
+        if choice != nil { choice = nil }
+        else { site = nil; results = nil }
+        failed = false
+    }
+
     var body: some View {
         VStack(alignment: .leading) {
             Text(tr("迁移到其他站点")).font(.headline)
@@ -266,7 +273,7 @@ private extension View {
                     Button(tr("复制")) { apply(site, choice, remove: false) }
                     Button(tr("迁移")) { apply(site, choice, remove: true) }
                 }
-                Button(tr("返回")) { self.choice = nil; failed = false }
+                Button(tr("返回"), action: goBack)
             } else if let site {
                 Text(site.name ?? site.key)
                 TextField(tr("搜索"), text: $term)
@@ -275,7 +282,7 @@ private extension View {
                     if results.isEmpty { Text(tr("没有找到")) }
                     List(results) { row in Button(row.title) { choice = row; failed = false } }
                 }
-                Button(tr("返回")) { self.site = nil; results = nil; failed = false }
+                Button(tr("返回"), action: goBack)
             } else if let sites {
                 if sites.isEmpty { Text(tr("没有找到")) }
                 List(sites) { target in Button(target.name ?? target.key) {
@@ -289,7 +296,9 @@ private extension View {
             }
             Button(tr("取消"), action: cancel)
         }
-        .padding().shelfSheetSize().disabled(busy).interactiveDismissDisabled(busy)
+        .padding().shelfSheetSize()
+        .parkEdgeBack(perform: site == nil ? cancel : goBack)
+        .disabled(busy).interactiveDismissDisabled(busy)
         .siteConfirmation(prompt, tr: tr)
         .task(id: request) {
             busy = true; failed = false

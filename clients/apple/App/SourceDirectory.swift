@@ -1673,6 +1673,7 @@ private enum DetailDestination: Hashable, Identifiable {
     #if os(iOS)
     if #available(iOS 17.0, *), searchRequest != nil {
       detailBody
+        .parkBackAction(close)
         .navigationTitle(tr("作品详情"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
