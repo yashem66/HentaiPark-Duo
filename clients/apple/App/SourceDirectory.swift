@@ -887,6 +887,7 @@ enum SourceResultsMerge {
   @StateObject private var prompt = SitePrompt()
   @StateObject private var filterPrompt = SitePrompt()
 
+  private var detailTarget: String? { selected?.id ?? randomTarget }
   private var feed: String? { chosenFeed ?? site.entryFeed?.key }
   private var searchOnly: Bool {
     startInSearch || (savingMode.searchOnlySources && startingLink == nil && referenceDomain == nil)
@@ -913,7 +914,7 @@ enum SourceResultsMerge {
     let album = site.album && catalog != nil && startingLink == nil && !awaitingSearch && (searching || feed != nil)
     let shorts = site.category == "shortvideo" && site.nativeVideo && catalog != nil && !awaitingSearch
     return HStack(spacing: 0) {
-      if !pushed { ParkBackButton(tr("返回"), id: "site-back", action: close) }
+      if !pushed && detailTarget == nil { ParkBackButton(tr("返回"), id: "site-back", action: close) }
       Text(site.name ?? site.key).font(.headline).lineLimit(2)
         .frame(maxWidth: .infinity, alignment: .leading)
       TranslationControls(page: translationPage, tr: tr)
@@ -1012,10 +1013,43 @@ enum SourceResultsMerge {
     }
   }
 
+  private var usesRows: Bool {
+    referenceDomain != nil || site.browseLayout == "list" || site.mediaType == "novel" || site.mediaType == "article"
+  }
+
+  @ViewBuilder private func resultsScroller<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    #if os(iOS)
+    if usesRows {
+      List(content: content)
+    } else {
+      // A grid in a single List row cannot scroll to individual works after a column change.
+      ScrollView {
+        LazyVStack(spacing: ParkGap.m, content: content)
+          .padding(.horizontal, ParkGap.page)
+          .padding(.vertical, ParkGap.m)
+          .background(Color(uiColor: .secondarySystemGroupedBackground),
+                      in: RoundedRectangle(cornerRadius: ParkRadii.large))
+          .padding(ParkGap.page)
+      }
+    }
+    #else
+    List(content: content)
+    #endif
+  }
+
+  private func loadNextPage() {
+    guard detailTarget == nil, next, !loading else { return }
+    loading = true
+    paused = false
+    emptyPages = 0
+    page += 1
+    attempt += 1
+  }
+
   @ViewBuilder private var resultsList: some View {
     let filterVoice = site.mediaType == "voice" && referenceDomain == nil && !awaitingSearch && (searching || feed != nil)
     let visible = filterVoice ? works.filter { $0.matchesVoiceFilters(form: voiceForm, language: voiceLanguage) } : works
-    List {
+    resultsScroller {
       if filterVoice {
         Picker(tr("媒体类型"), selection: $voiceForm) {
           ForEach(["all", "audioOnly", "videoOnly", "mixed", "unknown"], id: \.self) { key in
@@ -1028,7 +1062,6 @@ enum SourceResultsMerge {
           }
         }.pickerStyle(.menu)
       }
-      let usesRows = referenceDomain != nil || site.browseLayout == "list" || site.mediaType == "novel" || site.mediaType == "article"
       let columns = [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 220 : 138), spacing: ParkGap.m, alignment: .top)]
       if visible.isEmpty && loading && !usesRows && !awaitingSearch {
         ParkGridSkeleton(columns: columns,
@@ -1064,13 +1097,19 @@ enum SourceResultsMerge {
       } else if awaitingSearch {
         Text(tr(site.search == true ? "站点页不自动加载作品，输入关键词后搜索" : "此站点不支持搜索"))
       } else if next {
-        ParkAutoLoadFooter(hasNext: true, loading: loading, paused: paused, error: nil, totalLoaded: visible.count, tr: tr) {
-          loading = true
-          paused = false
-          emptyPages = 0
-          page += 1
-          attempt += 1
-        }
+        let footer = ParkAutoLoadFooter(hasNext: true, loading: loading, paused: paused || detailTarget != nil,
+                                        error: nil, totalLoaded: visible.count, tr: tr, loadMore: loadNextPage)
+        #if os(iOS)
+        if #available(iOS 18, *), !usesRows, !paused, detailTarget == nil {
+          // Lazy stacks can prepare the footer well before it enters the viewport on a fold.
+          ProgressView().padding(.vertical, ParkGap.s)
+            .onScrollVisibilityChange(threshold: 0.1) { visible in
+              if visible { loadNextPage() }
+            }
+        } else { footer }
+        #else
+        footer
+        #endif
       } else if visible.isEmpty {
         ParkEmptyState(icon: "magnifyingglass", title: tr("暂无内容"))
       }
@@ -1078,35 +1117,63 @@ enum SourceResultsMerge {
     .parkToastHost()
   }
 
-  var body: some View {
-    Group {
-      if let target = selected?.id ?? randomTarget {
-        if referenceDomain != nil {
-          ReferenceDetailPage(session: session, library: library, site: site, id: target, locale:locale, incognito:incognito, domain:referenceDomain, tr: tr) {
-            selected = nil; randomTarget = nil
-          }.id(target)
-        } else { SiteDetails(
-          session: session, library: library, site: site, workId: target,
-          preview: selected, locale: locale, incognito: incognito, tr: tr
-        ) { selected = nil; randomTarget = nil }.id(target) }
-      } else {
-        VStack(alignment: .leading) {
-          headerBar
-          if (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
-            siteSearchField
+  private var browser: some View {
+    VStack(alignment: .leading) {
+      headerBar
+      if (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
+        siteSearchField
+      }
+      controlsBar
+        .buttonStyle(.bordered).parkCapsuleBorder()
+        .padding(.horizontal, ParkGap.page)
+      if let randomError { Text(tr(randomError)).font(.caption).padding(.horizontal) }
+      #if os(iOS)
+      GeometryReader { viewport in
+        ScrollViewReader { proxy in
+          resultsList.onChange(of: viewport.size.width) { _ in
+            // Only a reflow needs an anchor. An ordinary return keeps the exact offset.
+            if let selected { proxy.scrollTo(selected.id, anchor: usesRows ? nil : .center) }
           }
-          controlsBar
-            .buttonStyle(.bordered).parkCapsuleBorder()
-            .padding(.horizontal, ParkGap.page)
-          if let randomError { Text(tr(randomError)).font(.caption).padding(.horizontal) }
-          resultsList
         }
-        #if os(iOS)
-        .background(Color(uiColor: .systemGroupedBackground))
-        #endif
+      }
+      #else
+      resultsList
+      #endif
+    }
+    #if os(iOS)
+    .background(Color(uiColor: .systemGroupedBackground))
+    #endif
+  }
+
+  private func closeDetail() {
+    selected = nil
+    randomTarget = nil
+  }
+
+  var body: some View {
+    let browsing = detailTarget == nil
+    ZStack {
+      // Retain the native scroll offset, visible covers and in-flight page across a detail visit.
+      browser
+        .opacity(browsing ? 1 : 0)
+        .allowsHitTesting(browsing)
+        .disabled(!browsing)
+        .accessibilityElement(children: .contain)
+        .accessibilityHidden(!browsing)
+      if let target = detailTarget {
+        if referenceDomain != nil {
+          ReferenceDetailPage(session: session, library: library, site: site, id: target,
+            locale: locale, incognito: incognito, domain: referenceDomain, tr: tr, back: closeDetail).id(target)
+        } else {
+          SiteDetails(session: session, library: library, site: site, workId: target,
+            preview: selected, locale: locale, incognito: incognito, tr: tr, close: closeDetail).id(target)
+        }
       }
     }
-    .parkBackHost(when: pushed, customBack: selected != nil || randomTarget != nil)
+    .parkBackHost(when: pushed, customBack: !browsing)
+    .onChange(of: browsing) { visible in
+      if !visible { inputFocused = false; randomRequest = nil }
+    }
     .onChange(of:scope){_ in voiceForm="all";voiceLanguage="all"}
     .task(id: attempt) { [attempt] in
       if delivered == attempt { return }
@@ -1189,7 +1256,9 @@ enum SourceResultsMerge {
           paused = false
         }
         if !incognito {
-          statuses = (try? await session.workCardStatuses(source: site.key, works: works.map(\.id), includeHistory: true)) ?? [:]
+          let updated = try? await session.workCardStatuses(source: site.key, works: works.map(\.id), includeHistory: true)
+          guard !Task.isCancelled, self.attempt == attempt, scope == requestedScope else { return }
+          statuses = updated ?? [:]
         }
         replacingResults = false
         cursor = result.cursor

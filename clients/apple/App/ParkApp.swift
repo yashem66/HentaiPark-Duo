@@ -692,7 +692,10 @@ private extension LibraryDestination {
         .onDisappear { discoveryRequest.cancel(); model.close() }
         #if os(iOS)
         .onAppear { openNotification() }
-        .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { _ in discardHiddenSearch() }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { _ in
+            homeRefresh += 1
+            discardHiddenSearch()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { _ in discardHiddenSearch() }
         .onChange(of: notices.pending) { _ in openNotification() }
         .onChange(of: sceneIdentifier) { _ in openNotification() }
@@ -1001,6 +1004,9 @@ private extension LibraryDestination {
             .sorted { ($0.historyMs ?? 0) > ($1.historyMs ?? 0) }.prefix(6)
         return ScrollView {
             VStack(alignment: .leading, spacing: ParkGap.l) {
+                #if os(iOS)
+                if #available(iOS 27.1, *) { DiscoveryScrollTitle(title: access.tr(labels[0])) }
+                #endif
                 discoveryShortcuts
                 if !recent.isEmpty {
                     ContinueReadingShelf(recent: Array(recent), session: session, interactionSources: interactionSources,
@@ -2413,6 +2419,22 @@ let appleCategoryOptions: [AppleCategoryOption] = [
     AppleCategoryOption(id: "asmr", label: "音声")
 ]
 
+#if os(iOS)
+@available(iOS 27.1, *)
+private struct DiscoveryScrollTitle: View {
+    @Environment(\.toolbarVerticalEdge) private var edge
+    let title: String
+
+    var body: some View {
+        if edge != nil {
+            // A vertical bar can expand the large title on pop and shift every visible shelf.
+            Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+}
+#endif
+
 @MainActor private struct HomeSiteGroups: View {
     @EnvironmentObject private var displayOrder: SiteDisplayOrder
     let session: ProgressSession
@@ -2749,7 +2771,7 @@ let appleCategoryOptions: [AppleCategoryOption] = [
             } catch { if !Task.isCancelled { failed = true } }
         }.sheet(item: $optionsSite) { site in
             SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
-                             changed: { attempt += 1 }, signedIn: { optionsSite = nil })
+                             changed: { attempt += 1; feedRevision += 1 }, signedIn: { optionsSite = nil })
         }
     }
 
@@ -2812,7 +2834,8 @@ private struct HomeWorkWidth: ViewModifier {
     @State private var cursor: String?
     @State private var pageNumber = 1
     @State private var appendRevision = 0
-    @State private var loadedRevision: Int?
+    @State private var loadedFeed: String?
+    @State private var completedRequest: String?
     @State private var seenIDs = Set<String>()
     @State private var emptyPages = 0
     @State private var paused = false
@@ -2830,6 +2853,9 @@ private struct HomeWorkWidth: ViewModifier {
     var body: some View {
         let aspect = ParkAspect.batchAspect(for: works, mediaType: site.mediaType, category: site.category)
         let placeholder = ParkAspect.placeholderSymbol(mediaType: site.mediaType, category: site.category)
+        let identity = "\(site.key)|\(site.entryFeed?.key ?? "")|\(locale)"
+        let feed = "\(identity)|\(incognito)/\(revision)/\(retry)"
+        let request = "\(feed)/\(appendRevision)"
         return VStack(alignment: .leading, spacing: ParkGap.s) {
             if loading && works.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 140)
@@ -2879,9 +2905,11 @@ private struct HomeWorkWidth: ViewModifier {
             } else if !loading && works.isEmpty && !hasNext {
                 Text(tr("暂无内容")).font(.subheadline).foregroundStyle(.secondary)
             }
-        }.task(id: "\(revision)/\(retry)/\(appendRevision)") {
-            let append = appendRevision > 0 && loadedRevision == revision
-            let identity = "\(site.key)|\(site.entryFeed?.key ?? "")|\(locale)"
+        }.task(id: request) {
+            // Navigation can restart this task with the same shelf and pagination cursor.
+            guard completedRequest != request else { return }
+            completedRequest = nil
+            let append = appendRevision > 0 && loadedFeed == feed
             if incognito { HomePreviewCache.clear(site: site.key) }
             if append {
                 guard hasNext else { return }
@@ -2896,7 +2924,7 @@ private struct HomeWorkWidth: ViewModifier {
                 } else {
                     works = []
                 }
-                loadedRevision = revision
+                loadedFeed = nil
                 pageNumber = 1
                 cursor = nil
                 hasNext = false
@@ -2906,6 +2934,7 @@ private struct HomeWorkWidth: ViewModifier {
             }
             defer {
                 if !Task.isCancelled {
+                    completedRequest = request
                     loading = false
                     loadingMore = false
                 }
@@ -2928,6 +2957,7 @@ private struct HomeWorkWidth: ViewModifier {
                     works.append(contentsOf: incoming)
                     pageNumber += 1
                 } else {
+                    loadedFeed = feed
                     works = incoming
                     if works.isEmpty && !incognito { HomePreviewCache.clear(site: site.key) }
                     pageNumber = 1
