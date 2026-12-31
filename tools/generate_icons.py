@@ -1,4 +1,4 @@
-"""从项目书本与播放标识生成原生平台图标。运行前安装 Pillow。"""
+"""生成原生平台图标。iOS 使用独立的 1024 像素图标。运行前安装 Pillow。"""
 
 from pathlib import Path
 import json
@@ -52,12 +52,21 @@ mono = '''<?xml version="1.0" encoding="utf-8"?>
         android:pathData="M30,38 C38,35 46,35 53,40 L53,72 C46,67 38,67 30,70 Z M78,38 C70,35 62,35 55,40 L55,72 C62,67 70,67 78,70 Z M61,47 L71,54 L61,61 Z"/>
 </vector>
 '''
-(ROOT / 'clients/android/app/src/main/res/drawable/ic_launcher_mono.xml').write_text(
-    mono, encoding='utf-8', newline='\n')
+(ROOT / 'clients/android/app/src/main/res/drawable/ic_launcher_mono.xml').write_bytes(
+    mono.encode('utf-8'))
 catalog = ROOT / 'clients/apple/App/Assets.xcassets/AppIcon.appiconset'
 if catalog.exists():
-    for entry in json.loads((catalog / 'Contents.json').read_text(encoding='utf-8'))['images']:
+    entries = json.loads((catalog / 'Contents.json').read_text(encoding='utf-8'))['images']
+    master = next(entry for entry in entries if entry['idiom'] == 'ios-marketing')
+    ios_icon = Image.open(catalog / master['filename']).convert('RGB')
+    for entry in entries:
+        if entry['idiom'] == 'ios-marketing':
+            continue
         points = float(entry['size'].split('x')[0])
         scale = float(entry['scale'].removesuffix('x'))
-        save(catalog / entry['filename'], round(points * scale))
+        size = round(points * scale)
+        if entry['idiom'] == 'mac':
+            save(catalog / entry['filename'], size)
+        else:
+            ios_icon.resize((size, size), Image.Resampling.LANCZOS).save(catalog / entry['filename'])
 print('原生平台图标已生成。')
