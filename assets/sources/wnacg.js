@@ -1,4 +1,4 @@
-/* WNACG — public galleries and chapter collections. Remote scripts are parsed as data only. */
+/* WNACG — public galleries and chapter collections. */
 (function () {
   const ORIGINS = ['https://www.wn001.cfd', 'https://www.wn002.cfd', 'https://www.wn10.cfd', 'https://www.wnacg.com', 'https://www.wnacg.ru'];
   const CATEGORIES = [
@@ -52,7 +52,7 @@
       "ru": {"3D漫画": "3D-комиксы", "AI图集": "Галереи ИИ", "CG画集": "Сборники CG-иллюстраций", "今年": "В этом году", "单行本": "Тома манги", "单行本（日文）": "Тома манги (японский)", "单行本（汉化）": "Тома манги (перевод на китайский)", "单行本（英文）": "Тома манги (английский)", "可搜索作品名、作者；支持 tag:标签 和 WNACG 编号直达。输入 tag:全彩 tag:原創 可同时匹配两个标签。": "Ищите по названию или автору; используйте tag:тег для поиска по тегу или ID WNACG для прямого открытия произведения. Введите tag:全彩 tag:原創 для поиска по обоим тегам.", "同人志（日文）": "Додзинси (японский)", "同人志（汉化）": "Додзинси (перевод на китайский)", "同人志（英文）": "Додзинси (английский)", "汉化漫画与图集，支持多话合集和自动切换线路": "Комиксы в переводе на китайский и галереи, сборники из нескольких глав и автоматическое переключение серверов", "短篇（日文）": "Короткие истории (японский)", "短篇（汉化）": "Короткие истории (перевод на китайский)", "短篇（英文）": "Короткие истории (английский)", "绅士漫画": "WNACG", "韩漫合集": "Сборники манхвы"},
       "ar": {"3D漫画": "قصص مصورة ثلاثية الأبعاد", "AI图集": "معارض صور بالذكاء الاصطناعي", "CG画集": "مجموعات رسومات CG", "今年": "هذا العام", "单行本": "مجلدات مانغا", "单行本（日文）": "مجلدات مانغا (اليابانية)", "单行本（汉化）": "مجلدات مانغا (مترجمة إلى الصينية)", "单行本（英文）": "مجلدات مانغا (الإنجليزية)", "可搜索作品名、作者；支持 tag:标签 和 WNACG 编号直达。输入 tag:全彩 tag:原創 可同时匹配两个标签。": "ابحث بالعنوان أو المؤلف؛ استخدم tag:وسم للبحث بالوسوم أو معرّف WNACG لفتح العمل مباشرة. اكتب ‎tag:全彩 tag:原創‎ لمطابقة الوسمين.", "同人志（日文）": "دوجينشي (اليابانية)", "同人志（汉化）": "دوجينشي (مترجم إلى الصينية)", "同人志（英文）": "دوجينشي (الإنجليزية)", "汉化漫画与图集，支持多话合集和自动切换线路": "قصص مصورة مترجمة إلى الصينية ومعارض صور، مع مجموعات متعددة الفصول وتبديل تلقائي للخوادم", "短篇（日文）": "قصص قصيرة (اليابانية)", "短篇（汉化）": "قصص قصيرة (مترجمة إلى الصينية)", "短篇（英文）": "قصص قصيرة (الإنجليزية)", "绅士漫画": "WNACG", "韩漫合集": "مجموعات مانهوا"},
     },
-    key: 'wnacg', name: '绅士漫画', version: '0.0.9', minAppVersion: '0.9.2', type: 'comic', category: 'doujin', color: '#E86F9C',
+    key: 'wnacg', name: '绅士漫画', version: '0.0.10', minAppVersion: '0.9.2', type: 'comic', category: 'doujin', color: '#E86F9C',
     description: '汉化漫画与图集，支持多话合集和自动切换线路',
     homepage: 'https://www.wnacg.com', language: 'multi',
     domains: ['wnacg.com', 'wnacg.ru', 'wn001.cfd', 'wn002.cfd', 'wn10.cfd', 'wnacg01.link', 'wnacg02.link'],
@@ -84,8 +84,8 @@
     async init() {
       const saved = this.store.get('origins', []);
       this.origins = [...new Set([this.store.get('origin'), ...(Array.isArray(saved) ? saved : []), ...ORIGINS].map(originOf).filter(Boolean))];
-      this.pageCache = new Map();
-      this.pageRequests = new Map();
+      this.galleryStarts = new Map();
+      this.firstImages = new Map();
       this.thumbSizes = new Map();
     },
 
@@ -276,6 +276,7 @@
         return { name, keyword, searchTerm: /^[^\s,"，]+$/u.test(name) ? keyword : undefined };
       });
       const thumbnails = chapters ? [] : this.thumbs(doc, origin);
+      if (!chapters) this.rememberStart(id, doc, origin, pages);
       if (thumbnails.length) this.thumbSizes.set(id, thumbnails.length);
       return {
         id, title: text(heading), url: `${origin}/photos-index-aid-${id}.html`,
@@ -295,63 +296,71 @@
       return { thumbnails: this.thumbs(doc, origin, page * (this.thumbSizes.get(id) || 12)), ...pageInfo(doc, origin, page + 1) };
     },
 
-    async imagePages(value, refresh = false) {
-      const id = idOf(value);
-      if (this.pageRequests.has(id)) return this.pageRequests.get(id);
-      const cached = this.pageCache.get(id);
-      if (!refresh && cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.pages;
-      const pending = this.request(`/photos-item-aid-${id}.html`, (script, origin) => {
-        const call = /\bmReader\.initData\(\s*\{/.exec(script);
-        if (!call) throw error();
-        const start = call.index + call[0].length - 1;
-        let end = start, depth = 0, quoted = false, escaped = false;
-        for (; end < script.length; end++) {
-          const ch = script[end];
-          if (quoted) {
-            if (escaped) escaped = false;
-            else if (ch === '\\') escaped = true;
-            else if (ch === '"') quoted = false;
-          } else if (ch === '"') quoted = true;
-          else if (ch === '{') depth++;
-          else if (ch === '}' && --depth === 0) break;
-        }
-        if (depth !== 0 || quoted) throw error();
-        const raw = script.slice(start, end + 1);
-        let data;
-        try {
-          // WNACG emits JavaScript arrays with trailing commas. Preserve quoted text verbatim.
-          data = JSON.parse(raw.replace(/"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])/g, (token) => token.startsWith('"') ? token : ''));
-        } catch (_) { throw error(); }
-        if (!Array.isArray(data.page_url) || !data.page_url.length) throw missing();
-        return data.page_url.map((rawUrl, index) => {
-          const url = imageUrl(rawUrl, origin);
-          if (!url) throw error();
-          const size = data.page_size?.[index];
-          return { url, headers: { Referer: origin + '/' }, width: Number(size?.[0]) || undefined, height: Number(size?.[1]) || undefined, cacheKey: `wnacg:${id}:${index}` };
-        });
+    // The first thumbnail opens the public single-page reader. Its page selector
+    // lists every photo in reading order, including photos beyond the first grid.
+    rememberStart(id, doc, origin, total) {
+      this.galleryStarts.delete(id);
+      const href = doc.querySelector('.gallary_item .pic_box a[href*="photos-view-id-"]')?.getAttribute('href');
+      if (!href) return;
+      let link;
+      try { link = new URL(href, origin); } catch (_) { return; }
+      const photo = /^\/photos-view-id-(\d{1,12})\.html$/.exec(link.pathname)?.[1];
+      if (!photo || !originOf(link.href)) return;
+      this.galleryStarts.set(id, { photo, total });
+      if (this.galleryStarts.size > 32) this.galleryStarts.delete(this.galleryStarts.keys().next().value);
+    },
+
+    async readerPage(id, photo, index, total) {
+      const path = `/photos-view-id-${photo}.html`;
+      return this.request(path, (html, origin) => {
+        const doc = Park.html.parse(html);
+        const label = /^(\d+)\s*\/\s*(\d+)$/.exec(text(doc.querySelector('.newpagelabel')));
+        const count = Number(label?.[2]);
+        if (!label || Number(label[1]) !== index + 1 || count <= index || (total && total !== count)) throw error();
+        if (!doc.querySelector(`a[href$="/photos-index-aid-${id}.html"]`)) throw missing();
+        const options = doc.querySelectorAll('select.pageselect option');
+        if (options.length !== count || options[index]?.getAttribute('value') !== photo) throw error();
+        const url = imageUrl(doc.querySelector('img#picarea.photo')?.getAttribute('src'), origin);
+        if (!url) throw missing();
+        const image = { url, headers: { Referer: origin + path }, cacheKey: `wnacg:${id}:${index}` };
+        if (index !== 0) return { image };
+        const photos = [...options].map(o => o.getAttribute('value'));
+        if (new Set(photos).size !== count || !photos.every(value => /^\d{1,12}$/.test(value))) throw error();
+        return { image, photos };
       });
-      this.pageRequests.set(id, pending);
-      try {
-        const pages = await pending;
-        this.pageCache.delete(id);
-        this.pageCache.set(id, { at: Date.now(), pages });
-        while (this.pageCache.size > 8) this.pageCache.delete(this.pageCache.keys().next().value);
-        return pages;
-      } finally { this.pageRequests.delete(id); }
     },
 
     async chapter(id, chapterId) {
       const aid = idOf(chapterId || id);
-      const pages = await this.imagePages(aid);
-      return { pages: pages.map((page, index) => ({ token: String(index), width: page.width, height: page.height, cacheKey: page.cacheKey })) };
+      if (!this.galleryStarts.has(aid)) {
+        const { doc, origin } = await this.document(`/photos-index-aid-${aid}.html?order=asc&mode=list`);
+        const total = Number(/頁數：(\d+)/.exec(text(doc.querySelector('.uwconn')))?.[1]);
+        this.rememberStart(aid, doc, origin, total);
+      }
+      const start = this.galleryStarts.get(aid);
+      if (!start) throw missing();
+      this.galleryStarts.delete(aid);
+      const { image, photos } = await this.readerPage(aid, start.photo, 0, start.total);
+      this.firstImages.set(aid, { photo: start.photo, image, at: Date.now() });
+      if (this.firstImages.size > 8) this.firstImages.delete(this.firstImages.keys().next().value);
+      return { pages: photos.map((photo, index) => ({
+        token: `${index}:${photo}`, cacheKey: `wnacg:${aid}:${index}`,
+      })) };
     },
 
     async resolveImage({ id, chapterId, index, token, retry = 0 }) {
-      const page = Number(token ?? index);
-      if (!Number.isInteger(page) || page < 0) throw missing();
-      const pages = await this.imagePages(chapterId || id, retry > 0);
-      if (!pages[page]) throw missing();
-      return pages[page];
+      const aid = idOf(chapterId || id);
+      // Older saved chapters used a bare zero-based index.
+      if (/^\d+$/.test(String(token ?? index))) {
+        token = (await this.chapter(aid)).pages[Number(token ?? index)]?.token;
+      }
+      const parts = /^(\d+):(\d{1,12})$/.exec(token);
+      if (!parts) throw missing();
+      const page = Number(parts[1]), photo = parts[2];
+      if (!Number.isSafeInteger(page) || (index != null && Number(index) !== page)) throw missing();
+      const first = this.firstImages.get(aid);
+      if (page === 0 && first?.photo === photo && retry === 0 && Date.now() - first.at < 300000) return first.image;
+      return (await this.readerPage(aid, photo, page)).image;
     },
   });
 })();
