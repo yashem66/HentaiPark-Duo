@@ -688,7 +688,7 @@ enum DownloadTileAction: Equatable {
                             ParkPalette.surfaceHigh(scheme)
                             Image(decorative: offlinePixels, scale: 1)
                                 .resizable()
-                                .aspectRatio(contentMode: .fit)
+                                .scaledToFill()
                                 .blur(radius: globalBlur ? 14 : 0)
                         }
                     }
@@ -697,6 +697,7 @@ enum DownloadTileAction: Equatable {
                         RoundedRectangle(cornerRadius: ParkRadii.small, style: .continuous)
                             .stroke(ParkPalette.outlineVariant(scheme), lineWidth: 0.5)
                     )
+                    .contentShape(Rectangle())
             } else if allowRemote, let descriptor {
                 ParkCoverImage(
                     session: session,

@@ -599,7 +599,7 @@ enum ParkAspect {
                     if let pixels {
                         Image(decorative: pixels, scale: 1)
                             .resizable()
-                            .aspectRatio(contentMode: .fit)
+                            .scaledToFill()
                             .blur(radius: shouldBlur ? 16 : 0)
                             .transition(reduceMotion ? .identity : .opacity)
                     } else {
@@ -681,6 +681,7 @@ enum ParkAspect {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(ParkPalette.outlineVariant(scheme), lineWidth: 0.5)
             )
+            .contentShape(Rectangle())
             .accessibilityHidden(true)
             .task(id: source + "|" + address) {
                 guard !address.isEmpty else { pixels = nil; return }

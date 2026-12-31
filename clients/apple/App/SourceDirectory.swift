@@ -1720,8 +1720,9 @@ private enum DetailDestination: Hashable, Identifiable {
       .background(.quaternary)
       .overlay {
         if let cover {
-          Image(decorative: cover, scale: 1).resizable().scaledToFit()
+          Image(decorative: cover, scale: 1).resizable().scaledToFill()
             .blur(radius: blurCovers || detail.coverBlurred == true || preview?.coverBlurred == true ? 18 : 0)
+            .allowsHitTesting(false)
             .transition(.opacity)
         } else if imageFailed {
           Button { imageAttempt += 1 } label: {
