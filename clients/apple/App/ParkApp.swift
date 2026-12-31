@@ -52,8 +52,11 @@ struct ParkApp: App {
         WindowGroup {
             ProtectedWindow(access: access).environmentObject(downloads).environmentObject(downloads.recordings)
                 .preferredColorScheme(access.colorScheme)
+            #if os(iOS)
+                .accentColor(access.usesDefaultAccent ? DuoBrand.accent : access.privacy?.seedColor.map { Color(parkRGB: $0) })
+                .environment(\.usesDuoBrand, access.usesDefaultAccent)
+            #else
                 .accentColor(access.privacy?.seedColor.map { Color(parkRGB: $0) })
-            #if os(macOS)
                 .environmentObject(desktop)
             #endif
         }
@@ -914,6 +917,8 @@ private extension LibraryDestination {
         #endif
     }
 
+    @Environment(\.usesDuoBrand) private var branded
+
     private func discoveryAction(_ title: String, _ icon: String, _ tint: Color,
                                  action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -921,9 +926,9 @@ private extension LibraryDestination {
                 Image(systemName: icon)
                     .font(.title3.weight(.semibold))
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                    .foregroundStyle(!branded && scheme == .dark ? Color.black : Color.white)
                     .frame(width: 48, height: 48)
-                    .background(tint, in: Circle())
+                    .background(branded ? DuoBrand.icon : tint, in: Circle())
                     .accessibilityHidden(true)
                 Text(access.tr(title))
                     .font(.subheadline.weight(.medium))
@@ -1042,7 +1047,7 @@ private extension LibraryDestination {
         let active: Bool
         if horizontalSize == .regular, case .settings? = destinations[3] { active = true }
         else { active = false }
-        let summary = [access.themeName, access.privacy?.seedColor == nil ? nil : access.accentName]
+        let summary = [access.themeName, access.usesDefaultAccent ? nil : access.accentName]
             .compactMap { $0 }.joined(separator: " · ")
         return Button { destination = .settings } label: {
             HStack(spacing: ParkGap.m) {
@@ -2433,8 +2438,13 @@ private struct DiscoveryScrollTitle: View {
     var body: some View {
         if edge != nil {
             // A vertical bar can expand the large title on pop and shift every visible shelf.
-            Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                .toolbar(.hidden, for: .navigationBar)
+            HStack(spacing: ParkGap.m) {
+                Image("DiscoveryCat").resizable().frame(width: 38, height: 38)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+            }
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 }
@@ -3590,7 +3600,8 @@ private enum SettingsArea: String, CaseIterable {
 
 #if os(iOS)
 @MainActor private extension LibraryAccess {
-    var settingsAccent: Color? { privacy?.seedColor.map(ParkAccent.color(for:)) }
+    var usesDefaultAccent: Bool { DuoBrand.isDefault(privacy?.seedColor) }
+    var settingsAccent: Color? { usesDefaultAccent ? DuoBrand.accent : privacy?.seedColor.map(ParkAccent.color(for:)) }
 
     var themeName: String {
         switch colorScheme {
@@ -3601,7 +3612,7 @@ private enum SettingsArea: String, CaseIterable {
     }
 
     var accentName: String {
-        guard let saved = privacy?.seedColor else { return tr("跟随系统") }
+        guard let saved = privacy?.seedColor, !usesDefaultAccent else { return tr("默认") }
         return tr(ParkAccent.presets.first { $0.seed == saved }?.name ?? "当前")
     }
 }
@@ -3720,8 +3731,8 @@ private struct ThemeSample: View {
     }
 
     private func swatch(_ value: UInt32, _ title: String) -> some View {
-        let selected = access.privacy?.seedColor == value
-        let color = ParkAccent.color(for: value)
+        let selected = (access.privacy?.seedColor ?? DuoBrand.seed) == value
+        let color = value == DuoBrand.seed ? DuoBrand.icon : ParkAccent.color(for: value)
         return Button {
             guard !selected else { return }
             save("seedColor", value: String(value))
@@ -3751,7 +3762,8 @@ private struct ThemeSample: View {
         .accessibilityIdentifier("settings-accent-\(value)")
     }
 
-    private var swatches: some View {
+    @ViewBuilder private var swatches: some View {
+        swatch(DuoBrand.seed, "默认")
         ForEach(ParkAccent.presets, id: \.seed) { preset in
             swatch(preset.seed, preset.name)
         }

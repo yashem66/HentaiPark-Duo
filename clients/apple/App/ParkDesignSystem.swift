@@ -28,6 +28,32 @@ extension Color {
     }
 }
 
+enum DuoBrand {
+    static let seed: UInt32 = 0xFFEC0F51
+
+    static func isDefault(_ value: UInt32?) -> Bool {
+        value == nil || value == seed
+    }
+
+    static let icon = Color(parkRGB: 0xEC0F51)
+    static let selection = Color(parkRGB: 0xE80D50)
+    static let progress = Color(parkRGB: 0xFFBB2D)
+
+    #if os(iOS)
+    static let accent = Color(uiColor: UIColor { traits in
+        let dark = traits.userInterfaceStyle == .dark
+        let increased = traits.accessibilityContrast == .high
+        let rgb: UInt32 = dark ? (increased ? 0xFFABBF : 0xFF648B)
+                               : (increased ? 0xA00036 : 0xD40948)
+        return UIColor(Color(parkRGB: rgb))
+    })
+    #endif
+}
+
+extension EnvironmentValues {
+    @Entry var usesDuoBrand = false
+}
+
 enum ParkGap {
     static let xs: CGFloat = 4
     static let s: CGFloat = 8
@@ -745,6 +771,7 @@ enum ParkAspect {
 // MARK: - Site Brand Avatar & Section Header & Filter Pill & Empty State
 
 @MainActor struct ParkSiteAvatar: View {
+    @Environment(\.usesDuoBrand) private var branded
     let name: String
     let brandColor: String?
     var size: CGFloat = 26
@@ -757,11 +784,11 @@ enum ParkAspect {
     var body: some View {
         Text(glyph)
             .font(.system(size: size * 0.48, weight: .semibold))
-            .foregroundColor(ParkPalette.contrastingForeground(for: brandColor))
+            .foregroundColor(branded ? .white : ParkPalette.contrastingForeground(for: brandColor))
             .frame(width: size, height: size)
             .background(
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                    .fill(Color(parkHex: brandColor) ?? ParkPalette.avatarFallback)
+                    .fill(branded ? Color(parkRGB: 0x29282C) : (Color(parkHex: brandColor) ?? ParkPalette.avatarFallback))
             )
             .accessibilityHidden(true)
     }
@@ -1196,6 +1223,7 @@ struct ParkShelfScroll<Content: View>: View {
 }
 
 @MainActor struct ParkFilterPill: View {
+    @Environment(\.usesDuoBrand) private var branded
     let label: String
     let selected: Bool
     var icon: String? = nil
@@ -1214,13 +1242,14 @@ struct ParkShelfScroll<Content: View>: View {
                     .font(.subheadline.weight(selected ? .semibold : .regular))
                     .multilineTextAlignment(.center)
             }
-            .foregroundColor(ParkPalette.onSurface(scheme))
+            .foregroundColor(selected && branded ? .white : ParkPalette.onSurface(scheme))
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .frame(minHeight: 34)
             .background(
                 Capsule()
-                    .fill(selected ? Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14) : ParkPalette.surfaceHigh(scheme))
+                    .fill(selected ? (branded ? DuoBrand.selection : Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14))
+                                   : ParkPalette.surfaceHigh(scheme))
             )
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())

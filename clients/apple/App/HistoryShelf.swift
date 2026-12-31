@@ -1046,7 +1046,10 @@ private struct HistoryMedia {
     let saved: WorkCardHistory?
     let scheme: ColorScheme
 
+    var neutral = false
+
     var tint: Color {
+        if neutral { return .primary }
         switch work.media {
         case "novel": return Color(parkRGB: scheme == .dark ? 0x60DCD8 : 0x007C79)
         case "video": return Color(parkRGB: scheme == .dark ? 0xFFAC6B : 0xB64A13)
@@ -1093,6 +1096,7 @@ private struct HistoryMedia {
 
 /// The home shelf is a small window into the same history used by HistoryShelf.
 @MainActor struct ContinueReadingShelf: View {
+    @Environment(\.usesDuoBrand) private var branded
     let recent: [LibraryWork]
     let session: ProgressSession
     let interactionSources: Set<String>
@@ -1163,7 +1167,7 @@ private struct HistoryMedia {
 
     private func card(_ work: LibraryWork, symbol: String) -> some View {
         let saved = positions[work.libraryID]
-        let media = HistoryMedia(work: work, saved: saved, scheme: scheme)
+        let media = HistoryMedia(work: work, saved: saved, scheme: scheme, neutral: branded)
         let chapter = saved?.history.chapterTitle ?? work.chapters.first(where: { $0.id == work.historyChapter })?.title
         return VStack(alignment: .leading, spacing: ParkGap.s) {
             HStack(spacing: ParkGap.m) {
@@ -1178,13 +1182,15 @@ private struct HistoryMedia {
                     }
                 }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Image(systemName: symbol).font(.title2).foregroundColor(media.tint)
+                Image(systemName: symbol).font(.title2)
+                    .foregroundStyle(branded ? (symbol == "play.circle.fill" ? Color.white : .secondary) : media.tint, branded ? DuoBrand.icon : media.tint)
+                    .symbolRenderingMode(branded && symbol == "play.circle.fill" ? .palette : .monochrome)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityHidden(true)
             }
             .frame(maxHeight: textSize.isAccessibilityCategory ? nil : .infinity)
             if let saved, saved.fraction > 0, media.position != nil {
                 ProgressView(value: Double(min(1, saved.fraction)))
-                    .progressViewStyle(.linear).tint(media.tint).accessibilityHidden(true)
+                    .progressViewStyle(.linear).tint(branded ? DuoBrand.progress : media.tint).accessibilityHidden(true)
             }
         }
         .padding(ParkGap.m)
