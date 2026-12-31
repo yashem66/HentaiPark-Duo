@@ -99,11 +99,12 @@ import ParkCore
       MovieReader(key: key, title: node.name, incognito: incognito || bundle.contents.kind != "voice",
         showBack: true, tr: tr, back: { selected = nil; voiceTimeline.clear(); playOnOpen = true }, bundle: bundle.key, captions: captions,
         tracks: bundle.contents.kind == "voice" ? siblings.entries.filter(\.playable) : [],
-        playOnOpen: playOnOpen, voiceInfo:bundle.contents.kind=="voice" ? VoiceWorkInformation(title:work.title):nil,
+        playOnOpen: bundle.contents.kind == "voice" && playOnOpen,
+        voiceInfo:bundle.contents.kind=="voice" ? VoiceWorkInformation(title:work.title):nil,
         voiceTimeline:voiceTimeline,voiceCaptions:{siblings.subtitles(for:$0)},selectTrack: { track, resume in
           playOnOpen = resume
           selected = bundle.contents.entries.first(where: { $0.id == track.id })
-        }).id(key)
+        }, floatingVideo: node.kind == "video" && bundle.contents.kind != "voice" && captions.isEmpty).id(key)
     } else if node.kind == "subtitle", let caption = bundle.siblings(of: node).entries.first(where: { $0.id == node.id }) {
       VoiceCaptionPage(session: session, library: nil, key: bundle.key, node: caption, tr: tr, dismiss: { selected = nil }, seek: nil)
     } else {

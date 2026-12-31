@@ -1546,6 +1546,7 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var detail: SiteWork?
   @State private var work: LibraryWork?
   @State private var chapter: ChapterKey?
+  @State private var playOnOpen = false
   @State private var novelAnchor: NovelReaderAnchor?
   @State private var previewPage: Int?
   @State private var previewsExpanded = false
@@ -1601,7 +1602,10 @@ private enum DetailDestination: Hashable, Identifiable {
   @ViewBuilder private var content: some View {
     if let index = selectedBlock, let detail {
       ArticleGallery(session: session, library: library, site: site.key, work: detail,
-        blocks: article, selection: index, tr: tr, select: { selectedBlock = $0 })
+        blocks: article, selection: index, playOnOpen: playOnOpen, tr: tr, select: { next in
+          if next != selectedBlock { playOnOpen = false }
+          selectedBlock = next
+        })
     } else if browsingVoice, let detail {
       VoiceDirectoryPage(session: session, library: library, site: site.key, work: detail,
         folder: detail.voiceRoot, incognito: incognito, tr: tr, back: { browsingVoice = false })
@@ -1620,7 +1624,7 @@ private enum DetailDestination: Hashable, Identifiable {
         ).id(chapter)
       } else if work.media == "video" {
         VideoEpisodeReader(key: chapter, work: work, incognito: incognito, showBack: true,
-                           tr: tr, back: { self.chapter = nil }, library: library).id(chapter)
+                           tr: tr, back: { self.chapter = nil }, library: library, playOnOpen: playOnOpen).id(chapter)
       } else {
         PageReader(
           incognito: incognito, tr: tr, session: session, key: chapter, work: work, showBack: true,
@@ -1764,6 +1768,7 @@ private enum DetailDestination: Hashable, Identifiable {
       let resume = work.chapters.first { $0.id == resumedChapter }
       primaryAction(work.media == "video" ? "播放" : resume == nil ? "开始阅读" : "继续阅读",
                     icon: work.media == "video" ? "play.fill" : "book.fill") {
+        playOnOpen = work.media == "video"
         chapter = ChapterKey(source: site.key, workId: work.workId, chapterId: (resume ?? first).id)
       }
       .disabled(!progressReady)
@@ -1884,7 +1889,7 @@ private enum DetailDestination: Hashable, Identifiable {
             }
             if !article.isEmpty {
               ArticleBody(session: session, library: library, site: site.key, title: detail.title,
-                blocks: article, tr: tr, select: { selectedBlock = $0 })
+                blocks: article, tr: tr, select: { playOnOpen = true; selectedBlock = $0 })
             }
             if let work {
               if work.media == "tavern" {
@@ -1913,6 +1918,7 @@ private enum DetailDestination: Hashable, Identifiable {
               }
               SiteChapterDirectory(session: session, library: library, detail: detail, work: work, tr: tr,
                                    canDownload: work.media == "comic" || work.media == "novel" || work.media == "video" && site.nativeVideo) { row in
+                  playOnOpen = work.media == "video"
                   chapter = ChapterKey(source: site.key, workId: work.workId, chapterId: row.id)
               }
               if work.media == "comic", let first = work.chapters.first, !previewPager.items.isEmpty || previewPager.hasNext {

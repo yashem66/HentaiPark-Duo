@@ -35,11 +35,20 @@ import ParkCore
   let work: SiteWork
   let blocks: [SiteArticleBlock]
   let selection: Int
+  let playOnOpen: Bool
   let tr: (String) -> String
   let select: (Int?) -> Void
   private var media: [Int] { blocks.indices.filter { blocks[$0].isMedia } }
 
   var body: some View {
+    if media.count == 1, media.first == selection, case .video = blocks[selection] {
+      content(selection)
+    } else {
+      gallery
+    }
+  }
+
+  private var gallery: some View {
     VStack {
       HStack {
         ParkBackButton(tr("返回")) { select(nil) }
@@ -72,9 +81,10 @@ import ParkCore
       ArticlePicture(session: session, library: library, site: site, address: address,
         title: work.title, maximum: 4096, tr: tr).id(index)
     case .video(let id, _):
+      let standalone = media.count == 1
       MovieReader(key: ChapterKey(source: site, workId: work.id, chapterId: id),
-        title: work.title, incognito: true, showBack: false, tr: tr, back: { select(nil) },
-        library: library).id(index)
+        title: work.title, incognito: true, showBack: standalone, tr: tr, back: { select(nil) },
+        library: library, playOnOpen: playOnOpen, floatingVideo: standalone).id(index)
     case .text: EmptyView()
     }
   }

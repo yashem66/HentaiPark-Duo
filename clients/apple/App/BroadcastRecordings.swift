@@ -73,7 +73,7 @@ import UIKit
       let row = selection.recording
       MovieReader(key: ChapterKey(source: row.source, workId: row.work, chapterId: "_"),
         title: row.title, incognito: true, showBack: true, tr: tr, back: { self.selection = nil },
-        recording: selection)
+        recording: selection, floatingVideo: true)
     } else {
       VStack(alignment: .leading) {
         ParkBackButton(tr("返回"), action: back).padding(.horizontal)
