@@ -743,6 +743,7 @@ extension ProgressSession {
     try await run { _, request in
       try library.service(directory: root, request: request).setPluginEnabled(key: key, enabled: enabled, request: request)
     }
+    await HomePreviewStore.shared.invalidate(key)
   }
 
   #if os(macOS) || os(iOS)
@@ -850,6 +851,7 @@ extension ProgressSession {
       }
       try service.confirmPlugin(offer: offer, browser: SiteCookieRecovery(), request: request)
     }
+    await HomePreviewStore.shared.invalidate(update.id)
   }
 
   public func repositorySites(_ library: SourceLibrary, address: String) async throws -> [RepositorySite] {
@@ -898,6 +900,7 @@ extension ProgressSession {
       let service = try library.service(directory: root, request: request)
       try service.confirmPlugin(offer: review.offer, browser: SiteCookieRecovery(), request: request)
     }
+    await HomePreviewStore.shared.invalidate(review.id)
   }
 
   public func editSites(_ library: SourceLibrary, sites: [ManagedSite], action: String, category: String?) async throws {
@@ -913,6 +916,7 @@ extension ProgressSession {
         try service.editPlugins(keys: sites.map(\.id), action: action, category: category, request: request)
       }
     }
+    for site in sites { await HomePreviewStore.shared.invalidate(site.id) }
   }
 
   public func clearCookies(_ library: SourceLibrary, source: String) async throws {
@@ -921,6 +925,7 @@ extension ProgressSession {
       let service = try library.service(directory: root, request: request)
       try service.clearSiteCookies(key: source, browser: SiteCookieRecovery(), request: request)
     }
+    await HomePreviewStore.shared.invalidate(source)
     try await SiteBrowserCookies.clear(source)
   }
   #endif

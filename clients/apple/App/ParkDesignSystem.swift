@@ -448,8 +448,12 @@ enum ParkAspect {
     }
 
     static func batchAspect(for works: [SiteWork], mediaType: String?, category: String?) -> CGFloat {
+        batchAspect(samples: works.compactMap(\.coverAspect), mediaType: mediaType, category: category)
+    }
+
+    static func batchAspect(samples: [Double], mediaType: String?, category: String?) -> CGFloat {
         if mediaType == "novel" || category == "novel" { return portrait }
-        let samples = works.compactMap(\.coverAspect).filter { $0.isFinite && $0 > 0 }.map { min(1.9, max(0.5, $0)) }.sorted()
+        let samples = samples.filter { $0.isFinite && $0 > 0 }.map { min(1.9, max(0.5, $0)) }.sorted()
         guard !samples.isEmpty else { return defaultAspect(mediaType: mediaType, category: category) }
         return CGFloat(samples[samples.count / 2])
     }

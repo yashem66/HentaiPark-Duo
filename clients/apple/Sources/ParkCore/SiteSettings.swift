@@ -135,11 +135,13 @@ extension ProgressSession {
   public func changeSiteOption(_ library: SourceLibrary, source: String, key: String, value: PluginOptionValue, management: Bool = false) async throws -> SiteOptionState {
     let root = directory
     let encoded = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
-    return try await run { _, request in
+    let state = try await run { _, request in
       let service = try library.service(directory: root, request: request)
       let response = try management ? service.setPluginOption(source: source, name: key, jsonValue: encoded, request: request) : service.setSourceOption(source: source, name: key, jsonValue: encoded, request: request)
       return try JSONDecoder().decode(SiteOptionState.self, from: Data(response.utf8))
     }
+    await HomePreviewStore.shared.invalidate(source)
+    return state
   }
 
   public func signIn(_ library: SourceLibrary, source: String, values: [String: String]) async throws -> SiteAccount {
@@ -147,6 +149,7 @@ extension ProgressSession {
     let account = try await run { _, request in
       try library.service(directory: root, request: request).signIn(source: source, values: values, request: request)
     }
+    await HomePreviewStore.shared.invalidate(source)
     await MainActor.run { NotificationCenter.default.post(name: .parkSiteAccountChanged, object: source) }
     return account
   }
@@ -156,6 +159,7 @@ extension ProgressSession {
     try await run { _, request in
       try library.service(directory: root, request: request).signOut(source: source, request: request)
     }
+    await HomePreviewStore.shared.invalidate(source)
     await MainActor.run { NotificationCenter.default.post(name: .parkSiteAccountChanged, object: source) }
   }
 }

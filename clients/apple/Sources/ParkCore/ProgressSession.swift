@@ -484,6 +484,7 @@ public actor ProgressSession {
     public func clearCache(home: Bool) async throws {
         let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                appropriateFor: nil, create: true)
+        if home { await HomePreviewStore.shared.clear() }
         try await run { store, _ in try store.clearStorageCache(cacheDirectory: cache.path, home: home) }
     }
 

@@ -2805,6 +2805,7 @@ private struct DiscoveryScrollTitle: View {
             if !dataSaver && !hidden.contains(site.key) && site.entryFeed != nil {
                 HomeFeedPreview(session: session, library: library, site: site, locale: locale,
                                 incognito: incognito, tr: tr, translation: translation, revision: feedRevision, openWork: openWork)
+                    .id("\(site.key)|\(site.entryFeed?.key ?? "")|\(locale)|\(incognito)")
             }
         }
         .padding(.horizontal, ParkGap.m)
@@ -2928,7 +2929,7 @@ private struct HomeWorkWidth: ViewModifier {
     let revision: Int
     let openWork: ((InstalledSite, String, SiteWork?) -> Void)?
     @StateObject private var prompt = SitePrompt()
-    @State private var works: [SiteWork] = []
+    @State private var works: [HomePreviewCard] = []
     @State private var shelfAspect: CGFloat?
     private struct Selection: Identifiable {
         let id: String
@@ -2946,7 +2947,7 @@ private struct HomeWorkWidth: ViewModifier {
     @State private var appendRevision = 0
     @State private var loadedFeed: String?
     @State private var completedRequest: String?
-    @State private var seenIDs = Set<String>()
+    @State private var live = [String: SiteWork]()
     @State private var emptyPages = 0
     @State private var paused = false
     @State private var cursorHistory = Set<String>()
@@ -2954,14 +2955,14 @@ private struct HomeWorkWidth: ViewModifier {
 
     // Snapshots only carry display fields. A detail request may use a preview
     // only after this site's live page has supplied its full listing context.
-    private func open(_ work: SiteWork) {
-        let preview = seenIDs.contains(work.id) ? work : nil
+    private func open(_ work: HomePreviewCard) {
+        let preview = live[work.id]
         if let openWork { openWork(site, work.id, preview) }
         else { selected = Selection(id: work.id, preview: preview) }
     }
 
     var body: some View {
-        let aspect = shelfAspect ?? ParkAspect.batchAspect(for: works, mediaType: site.mediaType, category: site.category)
+        let aspect = shelfAspect ?? ParkAspect.batchAspect(samples: works.compactMap(\.coverAspect), mediaType: site.mediaType, category: site.category)
         let placeholder = ParkAspect.placeholderSymbol(mediaType: site.mediaType, category: site.category)
         let identity = "\(site.key)|\(site.entryFeed?.key ?? "")|\(locale)"
         let feed = "\(identity)|\(incognito)/\(revision)/\(retry)"
@@ -2975,8 +2976,8 @@ private struct HomeWorkWidth: ViewModifier {
                     ForEach(works) { work in
                         Button { open(work) } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                ShelfCover(session: session, source: site.key, address: work.cover ?? "",
-                                           placeholder: placeholder, aspect: aspect)
+                                ParkCoverImage(session: session, source: site.key, address: work.cover ?? "",
+                                               aspect: aspect, placeholder: placeholder, coverBlurred: work.coverBlurred)
                                 RemoteText(original: work.title, dictionary: nil, session: session, library: library, locale: locale, page: translation)
                                     .font(.subheadline).lineLimit(textSize.isAccessibilityCategory ? nil : 3)
                                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -3020,7 +3021,7 @@ private struct HomeWorkWidth: ViewModifier {
             guard completedRequest != request else { return }
             completedRequest = nil
             let append = appendRevision > 0 && loadedFeed == feed
-            if incognito { HomePreviewCache.clear(site: site.key) }
+            var snapshot: HomePreview?
             if append {
                 guard hasNext else { return }
                 loadingMore = true
@@ -3028,13 +3029,7 @@ private struct HomeWorkWidth: ViewModifier {
                 failure = nil
                 loading = true
                 loadingMore = false
-                seenIDs.removeAll()
-                shelfAspect = nil
-                if !incognito, let cached = HomePreviewCache.load(site: site.key, identity: identity) {
-                    works = cached
-                } else {
-                    works = []
-                }
+                live.removeAll()
                 loadedFeed = nil
                 pageNumber = 1
                 cursor = nil
@@ -3042,6 +3037,16 @@ private struct HomeWorkWidth: ViewModifier {
                 paused = false
                 emptyPages = 0
                 cursorHistory.removeAll()
+                if !incognito {
+                    snapshot = await session.homePreview(library, site: site, locale: locale)
+                    guard !Task.isCancelled else { return }
+                }
+                // Do not collapse a populated shelf while refreshing in place.
+                let cached = snapshot?.cards ?? []
+                if works != cached {
+                    works = cached
+                    shelfAspect = nil
+                }
             }
             defer {
                 if !Task.isCancelled {
@@ -3063,19 +3068,24 @@ private struct HomeWorkWidth: ViewModifier {
                     page = try await fetch(nil)
                 }
                 try Task.checkCancellation()
-                let incoming = page.items.filter { seenIDs.insert($0.id).inserted }
-                // Card width and shelf height both depend on this ratio. Keep the
-                // first live batch's dimensions while extending the shelf.
-                if !incoming.isEmpty && (!append || works.isEmpty) {
-                    shelfAspect = ParkAspect.batchAspect(for: incoming, mediaType: site.mediaType, category: site.category)
+                // Even when every visible field matches, opening a card must
+                // use the latest listing context and pagination must start fresh.
+                let incoming = page.items.filter { work in
+                    guard live[work.id] == nil else { return false }
+                    live[work.id] = work
+                    return true
                 }
+                let cards = incoming.map(HomePreviewCard.init)
                 if append {
-                    works.append(contentsOf: incoming)
+                    if works.isEmpty && !cards.isEmpty {
+                        shelfAspect = ParkAspect.batchAspect(for: incoming, mediaType: site.mediaType, category: site.category)
+                    }
+                    works.append(contentsOf: cards)
                     pageNumber += 1
                 } else {
                     loadedFeed = feed
-                    works = incoming
-                    if works.isEmpty && !incognito { HomePreviewCache.clear(site: site.key) }
+                    if works != cards { works = cards }
+                    shelfAspect = ParkAspect.batchAspect(for: incoming, mediaType: site.mediaType, category: site.category)
                     pageNumber = 1
                 }
                 if let nextCursor = page.cursor, cursorHistory.contains(nextCursor) {
@@ -3087,14 +3097,19 @@ private struct HomeWorkWidth: ViewModifier {
                     paused = emptyPages >= 3
                     cursor = page.cursor
                     hasNext = page.hasNext && !paused
-                    if !incognito, !works.isEmpty {
-                        HomePreviewCache.save(works: Array(works.prefix(40)), site: site.key, identity: identity)
-                    }
                 }
+                if let snapshot { await session.saveHomePreview(snapshot, works: incoming) }
             } catch {
                 if !Task.isCancelled {
-                    // A safe snapshot remains readable while the refresh can be retried.
                     failure = siteMessage(error)
+                    switch error {
+                    case SourceFailure.LoginRequired, SourceFailure.AccessDenied, SourceFailure.Configuration,
+                         SourceFailure.ConfirmationRequired, SiteReadError.confirmation:
+                        works = []
+                        live.removeAll()
+                        if let snapshot { await session.saveHomePreview(snapshot, works: []) }
+                    default: break
+                    }
                 }
             }
         }.siteConfirmation(prompt, tr: tr)
@@ -3106,63 +3121,6 @@ private struct HomeWorkWidth: ViewModifier {
             .frame(minWidth: 440, minHeight: 360)
             #endif
         }
-    }
-}
-
-private struct HomePreviewCacheEntry: Codable {
-    let id: String
-    let title: String
-    let cover: String?
-    let coverAspect: Double?
-    let mediaKind: String?
-    let badge: String?
-    let badgeColor: String?
-    let uploaded: String?
-}
-
-private struct HomePreviewCacheRecord: Codable {
-    let savedAt: Date
-    let identity: String
-    let items: [HomePreviewCacheEntry]
-}
-
-private enum HomePreviewCache {
-    private static let prefix = "hentai-park.home-preview."
-
-    private static func key(_ site: String) -> String {
-        prefix + site.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
-    }
-
-    static func clear(site: String) { UserDefaults.standard.removeObject(forKey: key(site)) }
-
-    static func load(site: String, identity: String) -> [SiteWork]? {
-        guard let data = UserDefaults.standard.data(forKey: key(site)),
-              let record = try? JSONDecoder().decode(HomePreviewCacheRecord.self, from: data),
-              record.identity == identity,
-              Date().timeIntervalSince(record.savedAt) <= 15 * 60 else { return nil }
-        return record.items.prefix(40).compactMap { entry in
-            var object: [String: Any] = ["id": entry.id, "title": entry.title]
-            if let cover = entry.cover { object["cover"] = cover }
-            if let aspect = entry.coverAspect { object["coverAspect"] = aspect }
-            if let media = entry.mediaKind { object["mediaKind"] = media }
-            if let badge = entry.badge { object["badge"] = badge }
-            if let color = entry.badgeColor { object["badgeColor"] = color }
-            if let uploaded = entry.uploaded { object["uploaded"] = uploaded }
-            guard JSONSerialization.isValidJSONObject(object),
-                  let data = try? JSONSerialization.data(withJSONObject: object),
-                  let work = try? JSONDecoder().decode(SiteWork.self, from: data) else { return nil }
-            return work
-        }
-    }
-
-    static func save(works: [SiteWork], site: String, identity: String) {
-        let items = works.prefix(40).map {
-            HomePreviewCacheEntry(id: $0.id, title: $0.title, cover: $0.cover,
-                coverAspect: $0.coverAspect, mediaKind: $0.mediaKind, badge: $0.badge,
-                badgeColor: $0.badgeColor, uploaded: $0.uploaded)
-        }
-        guard let data = try? JSONEncoder().encode(HomePreviewCacheRecord(savedAt: Date(), identity: identity, items: items)) else { return }
-        UserDefaults.standard.set(data, forKey: key(site))
     }
 }
 

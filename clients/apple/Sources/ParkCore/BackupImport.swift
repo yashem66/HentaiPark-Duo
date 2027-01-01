@@ -97,6 +97,7 @@ extension ProgressSession {
             }
         }
         // 导入成功后，按目录清除缓存，让下次读取使用恢复后的会话与设置。
+        await HomePreviewStore.shared.clear()
         library.refreshAfterRestoreInstall(directory: directory)
         RestoredReviewScope.shared.publish(directory,reviewGeneration,missing.map(\.key))
         await MainActor.run {
