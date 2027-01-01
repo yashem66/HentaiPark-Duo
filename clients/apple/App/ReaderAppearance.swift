@@ -246,6 +246,247 @@ struct ReaderPositionSheet: View {
         slider.accessibilityValue = "\(Int(preview ?? Double(current)) + 1) / \(count)"
     }
 }
+
+/// Page coordinates at 1×. The final entry is the bottom of the strip, not a page.
+struct ComicCanvasLayout: Equatable {
+    let size: CGSize
+    let tops: [CGFloat]
+    var gap: CGFloat = 0
+    var fittedWidth: CGFloat?
+
+    var contentSize: CGSize { CGSize(width: fittedWidth ?? size.width, height: tops.last ?? 0) }
+
+    func frame(_ page: Int) -> CGRect {
+        let spacing = page + 2 < tops.count ? gap : 0
+        return CGRect(x: 0, y: tops[page], width: contentSize.width,
+                      height: max(1, tops[page + 1] - spacing - tops[page]))
+    }
+
+    func page(at y: CGFloat) -> Int {
+        var low = 0, high = tops.count - 2
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if tops[mid] <= y { low = mid } else { high = mid - 1 }
+        }
+        return low
+    }
+
+    // Keep the same point in the same drawing under the reading line, even if
+    // several earlier images change height in one pass.
+    func restoredOffset(from old: Self, offset: CGPoint, zoom: CGFloat) -> CGPoint {
+        let line: CGFloat = zoom > 1 || fittedWidth != nil ? 0.5 : 0.1
+        let y = (offset.y + old.size.height * line) / zoom
+        let index = old.page(at: y)
+        let before = old.frame(index), after = frame(index)
+        let fraction = (y - before.minY) / before.height
+        let x = (offset.x + old.size.width / 2) * contentSize.width / old.contentSize.width - size.width / 2
+        return CGPoint(x: x, y: (after.minY + fraction * after.height) * zoom - size.height * line)
+    }
+}
+
+/// Native zoom and pan share one scroll view. Hosting only nearby pages keeps
+/// their frames exact without decoding every image or relying on estimated heights.
+@MainActor struct ComicCanvas<Page: View>: UIViewControllerRepresentable {
+    let layout: ComicCanvasLayout
+    let current: Int32
+    var jump: Int32?
+    var visible: ((Int32) -> Void)?
+    var swipe: ((Bool) -> Void)?
+    let tap: (UnitPoint) -> Void
+    let zoomChanged: (Bool) -> Void
+    @ViewBuilder let page: (Int) -> Page
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+
+    func makeUIViewController(context: Context) -> Controller { Controller(self) }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.update(self) }
+
+    final class Controller: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+        private var owner: ComicCanvas
+        private let scroll = UIScrollView()
+        private let canvas = UIView()
+        private var pages = [Int: UIHostingController<Page>]()
+        private var installed: ComicCanvasLayout?
+        private var applying = false
+        private var zoomed = false
+        private var trackingPage: Int32?
+        private var alignedPage: Int32?
+        private var turnGesture: UIPanGestureRecognizer?
+
+        init(_ owner: ComicCanvas) {
+            self.owner = owner
+            super.init(nibName: nil, bundle: nil)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func loadView() {
+            view = scroll
+            scroll.addSubview(canvas)
+            scroll.delegate = self
+            scroll.contentInsetAdjustmentBehavior = .never
+            scroll.scrollsToTop = false
+            scroll.maximumZoomScale = 5
+            scroll.bouncesZoom = false
+            scroll.showsHorizontalScrollIndicator = false
+            scroll.showsVerticalScrollIndicator = false
+            scroll.accessibilityIdentifier = owner.visible == nil ? "reader-viewport" : "reader-scroll-viewport"
+            let single = UITapGestureRecognizer(target: self, action: #selector(singleTap(_:)))
+            single.delegate = self
+            let double = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
+            double.numberOfTapsRequired = 2
+            single.require(toFail: double)
+            scroll.addGestureRecognizer(single)
+            scroll.addGestureRecognizer(double)
+            if owner.swipe != nil {
+                let turn = UIPanGestureRecognizer(target: self, action: #selector(turnPage(_:)))
+                turn.maximumNumberOfTouches = 1
+                turn.delegate = self
+                scroll.addGestureRecognizer(turn)
+                turnGesture = turn
+            }
+        }
+
+        func update(_ next: ComicCanvas) {
+            loadViewIfNeeded()
+            let previous = owner
+            owner = next
+            let layout = next.layout
+            guard layout.size.width > 0, layout.size.height > 0, layout.tops.count > 1 else { return }
+            let jump = next.jump != previous.jump ? next.jump : nil
+            let reset = next.visible == nil && next.current != previous.current
+            applying = true
+            defer { applying = false }
+            if jump != nil || reset {
+                scroll.setZoomScale(1, animated: false)
+                trackingPage = nil
+            }
+            if next.visible != nil, installed == nil || jump != nil { alignedPage = jump ?? next.current }
+            if installed != layout || jump != nil || reset {
+                let zoom = scroll.zoomScale
+                let size = layout.contentSize
+                let scaled = CGSize(width: size.width * zoom, height: size.height * zoom)
+                var offset = CGPoint.zero
+                if let alignedPage {
+                    offset.y = layout.tops[Int(alignedPage)]
+                } else if let old = installed, old.tops.count == layout.tops.count, !reset {
+                    offset = layout.restoredOffset(from: old, offset: scroll.contentOffset, zoom: zoom)
+                }
+                installed = layout
+                canvas.bounds.size = size
+                canvas.center = CGPoint(x: scaled.width / 2, y: scaled.height / 2)
+                scroll.contentSize = scaled
+                centerArtwork()
+                offset.x = min(max(0, offset.x), max(0, scaled.width - layout.size.width)) - scroll.contentInset.left
+                offset.y = min(max(0, offset.y), max(0, scaled.height - layout.size.height)) - scroll.contentInset.top
+                if abs(scroll.contentOffset.x - offset.x) > 0.25 || abs(scroll.contentOffset.y - offset.y) > 0.25 {
+                    scroll.setContentOffset(offset, animated: false)
+                }
+            }
+            updatePages(refresh: true)
+        }
+
+        private func updatePages(refresh: Bool) {
+            guard let layout = installed else { return }
+            let y = scroll.contentOffset.y / scroll.zoomScale
+            let height = layout.size.height / scroll.zoomScale
+            let range = layout.page(at: y - height * 0.5)...layout.page(at: y + height * 1.5)
+            for (index, child) in pages where !range.contains(index) {
+                child.willMove(toParent: nil)
+                child.view.removeFromSuperview()
+                child.removeFromParent()
+                pages.removeValue(forKey: index)
+            }
+            for index in range {
+                if let child = pages[index] {
+                    if refresh {
+                        child.view.frame = layout.frame(index)
+                        child.rootView = owner.page(index)
+                    }
+                } else {
+                    let child = UIHostingController(rootView: owner.page(index))
+                    if #available(iOS 16.4, *) { child.safeAreaRegions = [] }
+                    addChild(child)
+                    child.view.backgroundColor = .clear
+                    child.view.frame = layout.frame(index)
+                    canvas.addSubview(child.view)
+                    child.didMove(toParent: self)
+                    pages[index] = child
+                }
+            }
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
+
+        // Letterbox space belongs to the viewport, never to the zoomable page.
+        private func centerArtwork() {
+            guard owner.visible == nil else { return }
+            let dx = max(0, (owner.layout.size.width - canvas.frame.width) / 2)
+            let dy = max(0, (owner.layout.size.height - canvas.frame.height) / 2)
+            scroll.contentInset = UIEdgeInsets(top: dy, left: dx, bottom: dy, right: dx)
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { alignedPage = nil }
+
+        func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { alignedPage = nil }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerArtwork()
+            let active = scrollView.zoomScale > 1
+            guard active != zoomed else { return }
+            zoomed = active
+            turnGesture?.isEnabled = !active
+            if !applying { owner.zoomChanged(active) }
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !applying, let layout = installed, let visible = owner.visible else { return }
+            updatePages(refresh: false)
+            guard !scroll.isZooming, scroll.isDragging || scroll.isDecelerating else { return }
+            let line = (scroll.contentOffset.y + layout.size.height * 0.1) / scroll.zoomScale
+            let bottom = scroll.contentSize.height - layout.size.height
+            let last = bottom > 0 && scroll.contentOffset.y >= bottom - 1
+            let index = Int32(last ? layout.tops.count - 2 : layout.page(at: line))
+            if index != (trackingPage ?? owner.current) {
+                trackingPage = index
+                visible(index)
+            }
+        }
+
+        @objc private func singleTap(_ gesture: UITapGestureRecognizer) {
+            let p = gesture.location(in: scroll)
+            owner.tap(UnitPoint(x: (p.x - scroll.bounds.minX) / max(1, scroll.bounds.width),
+                                y: (p.y - scroll.bounds.minY) / max(1, scroll.bounds.height)))
+        }
+
+        @objc private func doubleTap(_ gesture: UITapGestureRecognizer) {
+            let point = gesture.location(in: canvas)
+            let scale: CGFloat = zoomed ? 1 : 2
+            let size = CGSize(width: scroll.bounds.width / scale, height: scroll.bounds.height / scale)
+            scroll.zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                                   width: size.width, height: size.height), animated: !owner.reduceMotion)
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer is UITapGestureRecognizer { return !scroll.isDecelerating && !scroll.isZooming }
+            guard let turn = turnGesture, gestureRecognizer === turn, !zoomed, !scroll.isZooming else { return false }
+            let velocity = turn.velocity(in: scroll)
+            return abs(velocity.x) > abs(velocity.y)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer is UITapGestureRecognizer { return !scroll.isDecelerating }
+            // The leading edge belongs to interactive back, even if the user cancels it.
+            let x = touch.location(in: scroll).x
+            return (owner.direction == .rightToLeft ? scroll.bounds.maxX - x : x - scroll.bounds.minX) > 24
+        }
+
+        @objc private func turnPage(_ pan: UIPanGestureRecognizer) {
+            guard pan.state == .ended, !zoomed else { return }
+            let delta = pan.translation(in: scroll)
+            if abs(delta.x) >= 35 && abs(delta.x) > abs(delta.y) { owner.swipe?(delta.x < 0) }
+        }
+    }
+}
 #endif
 
 struct ReaderTaps: ViewModifier {
